@@ -107,6 +107,7 @@ try{visits=JSON.parse(localStorage.getItem(LS_VISITS)||"{}")}catch(e){visits={}}
 try{Object.assign(settings,JSON.parse(localStorage.getItem(LS_SET)||"{}"))}catch(e){}
 let map=null,mapReady=false,pos=null,accuracy=null,posMarker=null,userMoved=false,centeredOnce=false,specifyMode=false,watchId=null;
 let lastAutoCheckState=null;const autoSuppressed=new Set(),seenToastKeys=new Set(),activeToasts=new Map();
+const TOAST_MAX=2,shownAutoInfo=new Set();let lastAutoInfoAt=0,lastCheckAt=0,lastCheckPos=null,lastPosSaveAt=0;
 const saveVisits=()=>localStorage.setItem(LS_VISITS,JSON.stringify(visits));
 const saveSettings=()=>localStorage.setItem(LS_SET,JSON.stringify(settings));
 function haversine(a,b,c,d){const R=6371000,t=x=>x*Math.PI/180;const h=Math.sin(t(c-a)/2)**2+Math.cos(t(a))*Math.cos(t(c))*Math.sin(t(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
@@ -126,13 +127,20 @@ function toast(msg,actionLabel,actionFn,ms,key){
   if(key&&(key.startsWith("check:")||key.startsWith("stamp:"))){
     for(const [k,oldEl] of [...activeToasts])if(k.startsWith("check:")&&k!==key){oldEl.remove();activeToasts.delete(k)}
   }
-  const el=document.createElement("div");el.className="toast";
+  // 画面上のポップは最大TOAST_MAX個まで。超えたら古いものから必ず除去する。
+  const box=$("#toasts");
+  while(box.children.length>=TOAST_MAX){
+    const oldest=box.firstElementChild;
+    if(oldest.dataset.key&&activeToasts.get(oldest.dataset.key)===oldest)activeToasts.delete(oldest.dataset.key);
+    oldest.remove();
+  }
+  const el=document.createElement("div");el.className="toast";if(key)el.dataset.key=key;
   const dismiss=()=>{el.remove();if(key&&activeToasts.get(key)===el)activeToasts.delete(key)};
   el.innerHTML='<div class="msg"></div>';el.querySelector(".msg").textContent=msg;
   if(actionLabel){const b=document.createElement("button");b.textContent=actionLabel;b.onclick=()=>{actionFn&&actionFn();dismiss()};el.appendChild(b)}
   const x=document.createElement("button");x.className="x";x.textContent="×";x.onclick=dismiss;el.appendChild(x);
   if(key)activeToasts.set(key,el);
-  $("#toasts").appendChild(el);setTimeout(dismiss,ms||6000);
+  box.appendChild(el);setTimeout(dismiss,ms||6000);
 }
 function visitedCount(){return Object.keys(visits).filter(id=>byId.has(+id)).length}
 function updateProgress(){const n=visitedCount(),t=stations.length;$("#progress").textContent=t?`${n} / ${t.toLocaleString()}駅（${(n/t*100).toFixed(1)}%）`:""}
@@ -163,15 +171,26 @@ function register(s,method,silent){
   },10000,`stamp:${s.id}:${date}`);
   return true;
 }
+function autoInfoToast(state,msg,key){
+  // 自動判定のお知らせ（あと何km／登録済み／精度保留）は、同じ状態では
+  // セッション中1回だけ。GPSの揺れで最寄り駅や精度判定が切り替わっても
+  // 連発しないよう、状態が変わっても30秒の間隔を空ける。
+  if(shownAutoInfo.has(state))return;
+  shownAutoInfo.add(state);
+  const now=Date.now();
+  if(now-lastAutoInfoAt<30000)return;
+  lastAutoInfoAt=now;
+  toast(msg,null,null,6000,key);
+}
 function checkIn(method,auto){
   // auto=true は位置情報更新による自動判定。同じ状態が続く間は通知を繰り返さず、
   // 最寄り駅や登録状態など「状態」が変わったときだけ新たに通知する。
   // ボタン／地図タップによる手動判定（auto=false）は、その都度結果を表示する。
   if(!pos){if(!auto)toast("現在地が取得できていません。位置情報を許可するか、地図で現在地を指定してください",null,null,6000,"check:nopos");return}
   if(method==="gps"&&accuracy&&accuracy>100){
-    if(auto&&lastAutoCheckState==="accuracy")return;
-    if(auto)lastAutoCheckState="accuracy";
-    toast(`GPS精度が粗いため判定を保留しました（±${Math.round(accuracy)}m）`,null,null,6000,"check:accuracy");return;
+    if(auto){lastAutoCheckState="accuracy";autoInfoToast("accuracy",`GPS精度が粗いため判定を保留しました（±${Math.round(accuracy)}m）`,"check:accuracy")}
+    else toast(`GPS精度が粗いため判定を保留しました（±${Math.round(accuracy)}m）`,null,null,6000,"check:accuracy");
+    return;
   }
   let hit=null,hitD=1e18,near=null,nearD=1e18;
   for(const s of stations){
@@ -190,23 +209,29 @@ function checkIn(method,auto){
     const state=`registered:${near.id}:${settings.radius}`;
     if(auto&&lastAutoCheckState===state)return;
     if(auto&&lastAutoCheckState===`hit:${near.id}`){lastAutoCheckState=state;return}
-    if(auto)lastAutoCheckState=state;
-    toast(`「${near.name}」は登録済みです`,null,null,6000,`check:registered:${near.id}`);
+    if(auto){lastAutoCheckState=state;autoInfoToast(state,`「${near.name}」は登録済みです`,`check:registered:${near.id}`)}
+    else toast(`「${near.name}」は登録済みです`,null,null,6000,`check:registered:${near.id}`);
   }else if(near){
     const state=`none:${near.id}:${settings.radius}`;
     if(auto&&lastAutoCheckState===state)return;
-    if(auto)lastAutoCheckState=state;
-    toast(`半径${settings.radius}m内に未訪問の道の駅はありません（最寄り「${near.name}」まで${fmtDist(nearD)}）`,null,null,6000,`check:none:${near.id}`);
+    if(auto){lastAutoCheckState=state;autoInfoToast(state,`半径${settings.radius}m内に未訪問の道の駅はありません（最寄り「${near.name}」まで${fmtDist(nearD)}）`,`check:none:${near.id}`)}
+    else toast(`半径${settings.radius}m内に未訪問の道の駅はありません（最寄り「${near.name}」まで${fmtDist(nearD)}）`,null,null,6000,`check:none:${near.id}`);
   }
 }
 function onPos(p,manual){
   pos={lat:p.coords?p.coords.latitude:p.lat,lng:p.coords?p.coords.longitude:p.lng};
   accuracy=p.coords?p.coords.accuracy:null;
-  localStorage.setItem(LS_POS,JSON.stringify({...pos,t:Date.now()}));
+  if(Date.now()-lastPosSaveAt>10000){lastPosSaveAt=Date.now();localStorage.setItem(LS_POS,JSON.stringify({...pos,t:Date.now()}))}
+  const acq=activeToasts.get("loc:acquiring");if(acq){acq.remove();activeToasts.delete("loc:acquiring")}
   $("#statuschip").textContent=manual?"指定した現在地を表示中":`現在地を表示中${accuracy?"（±"+Math.round(accuracy)+"m）":""}`;
   updatePosGraphics();
   if(!centeredOnce&&!userMoved&&map){centeredOnce=true;map.flyTo({center:[pos.lng,pos.lat],zoom:14,duration:1200})}
-  if(!manual)checkIn("gps",true);
+  if(!manual){
+    // watchPositionの更新ごとに判定しない。4秒未満かつ移動20m未満なら間引く。
+    const now=Date.now();
+    const moved=lastCheckPos?haversine(lastCheckPos.lat,lastCheckPos.lng,pos.lat,pos.lng):1e18;
+    if(now-lastCheckAt>=4000||moved>=20){lastCheckAt=now;lastCheckPos={...pos};checkIn("gps",true)}
+  }
 }
 function startWatch(){
   if(!("geolocation" in navigator)){$("#statuschip").textContent="位置情報が使えない環境です（対処を見る）";return}
@@ -302,7 +327,7 @@ function showDetail(s){
   sheet.style.display="block";
   const add=$("#d-add"),rem=$("#d-remove");
   if(add)add.onclick=()=>{register(s,"manual");showDetail(s)};
-  if(rem)rem.onclick=()=>{delete visits[s.id];autoSuppressed.add(s.id);lastAutoCheckState=`suppressed:${s.id}`;saveVisits();refreshPins();renderBook();showDetail(s);toast("登録を取り消しました")};
+  if(rem)rem.onclick=()=>{delete visits[s.id];autoSuppressed.add(s.id);lastAutoCheckState=`suppressed:${s.id}`;saveVisits();refreshPins();renderBook();showDetail(s);toast("登録を取り消しました",null,null,6000,"info:removed")};
 }
 function switchView(name){
   document.querySelectorAll(".view").forEach(v=>v.classList.toggle("active",v.id==="view-"+name));
@@ -360,7 +385,7 @@ function renderSettings(){
     地図: © OpenStreetMap contributors / OpenMapTiles / OpenFreeMap<br>
     ホーム画面に追加すると、アプリのように使えます（iPhone: Safariの共有ボタン→「ホーム画面に追加」）。
   </div></div>`;
-  document.querySelectorAll("input[name=radius]").forEach(r=>r.onchange=()=>{settings.radius=+r.value;saveSettings();updatePosGraphics();$("#checkbtn").textContent=`現在地で判定する（半径${settings.radius}m）`;toast(`判定半径を${settings.radius}mにしました`)});
+  document.querySelectorAll("input[name=radius]").forEach(r=>r.onchange=()=>{settings.radius=+r.value;saveSettings();updatePosGraphics();$("#checkbtn").textContent=`現在地で判定する（半径${settings.radius}m）`;toast(`判定半径を${settings.radius}mにしました`,null,null,6000,"info:radius")});
   $("#s-locate").onclick=()=>{switchView("map");startWatch();if(pos)map&&map.flyTo({center:[pos.lng,pos.lat],zoom:14})};
   $("#s-specify").onclick=()=>{switchView("map");specifyMode=true;$("#specifybanner").style.display="block"};
   $("#s-export").onclick=()=>{
@@ -372,8 +397,8 @@ function renderSettings(){
     f.text().then(t=>{try{
       const d=JSON.parse(t);const v=d.visits||d;
       let added=0;for(const id in v){if(byId.has(+id)&&v[id]&&v[id].date){if(!visits[id])added++;visits[id]=v[id]}}
-      saveVisits();refreshPins();renderBook();toast(`読み込みました（新規${added}駅）`);
-    }catch(err){toast("読み込めませんでした。ファイル形式をご確認ください")}});
+      saveVisits();refreshPins();renderBook();toast(`読み込みました（新規${added}駅）`,null,null,6000,"info:import");
+    }catch(err){toast("読み込めませんでした。ファイル形式をご確認ください",null,null,6000,"info:import-error")}});
   };
 }
 $("#checkbtn").onclick=()=>{if(!pos){startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}else checkIn("gps",false)};
@@ -399,14 +424,24 @@ async function boot(){
   try{
     const res=await fetch("data/stations.json");
     stations=await res.json();
-  }catch(e){toast("駅データを読み込めませんでした");return}
+  }catch(e){toast("駅データを読み込めませんでした",null,null,8000,"info:boot-error");return}
   byId=new Map(stations.map(s=>[s.id,s]));
   updateProgress();initMap();renderBook();renderSettings();
   $("#checkbtn").textContent=`現在地で判定する（半径${settings.radius}m）`;
   startWatch();
 }
 boot();
-if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+if("serviceWorker" in navigator){
+  const hadController=!!navigator.serviceWorker.controller;
+  let swReloaded=false;
+  navigator.serviceWorker.addEventListener("controllerchange",()=>{
+    if(!hadController||swReloaded)return;swReloaded=true;location.reload();
+  });
+  navigator.serviceWorker.register("sw.js").then(reg=>{
+    reg.update().catch(()=>{});
+    document.addEventListener("visibilitychange",()=>{if(!document.hidden)reg.update().catch(()=>{})});
+  }).catch(()=>{});
+}
 </script>
 </body>
 </html>
