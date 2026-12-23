@@ -112,35 +112,62 @@ const saveVisits=()=>localStorage.setItem(LS_VISITS,JSON.stringify(visits));
 const saveSettings=()=>localStorage.setItem(LS_SET,JSON.stringify(settings));
 function haversine(a,b,c,d){const R=6371000,t=x=>x*Math.PI/180;const h=Math.sin(t(c-a)/2)**2+Math.cos(t(a))*Math.cos(t(c))*Math.sin(t(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
 function fmtDist(m){return m<1000?Math.round(m)+"m":(m/1000).toFixed(m<10000?1:0)+"km"}
+const toastTimers=new Map();
+function removeToast(el){
+  if(!el)return;
+  const k=el.dataset&&el.dataset.key;
+  if(k&&toastTimers.has(k)){clearTimeout(toastTimers.get(k));toastTimers.delete(k)}
+  if(k&&activeToasts.get(k)===el)activeToasts.delete(k);
+  el.remove();
+}
 function toast(msg,actionLabel,actionFn,ms,key){
-  // 同じ種類・同じ駅のポップが既に表示中なら、新しく出さず文面だけ静かに更新する
-  // （積み重ね・出し直し・タイマーのリセットはしない）。
-  if(key&&activeToasts.has(key)){
-    activeToasts.get(key).querySelector(".msg").textContent=msg;
+  const box=$("#toasts");
+  // キーなし通知も文面で重複判定する。手動判定・自動判定のどちらの経路でも必ずここを通る。
+  if(!key)key="msg:"+msg;
+  const isJudgement=key.startsWith("check:")||key.startsWith("stamp:");
+  // 既に表示中の同じポップ（同じキー、または同じ文面）があれば新規作成しない。
+  // 文面だけ更新し、自動消去タイマーを延ばして既存の1個を使い続ける。
+  let existing=activeToasts.get(key);
+  if(existing&&!existing.isConnected){activeToasts.delete(key);existing=null}
+  if(!existing){
+    for(const child of box.children){
+      const m=child.querySelector(".msg");
+      if(m&&m.textContent===msg){existing=child;break}
+    }
+  }
+  if(existing){
+    existing.querySelector(".msg").textContent=msg;
+    const oldKey=existing.dataset.key;
+    if(oldKey&&oldKey!==key&&activeToasts.get(oldKey)===existing)activeToasts.delete(oldKey);
+    existing.dataset.key=key;activeToasts.set(key,existing);
+    if(toastTimers.has(key))clearTimeout(toastTimers.get(key));
+    toastTimers.set(key,setTimeout(()=>removeToast(existing),ms||6000));
     return;
   }
-  if(key&&key.startsWith("stamp:")){
+  if(key.startsWith("stamp:")){
     if(seenToastKeys.has(key))return;
     seenToastKeys.add(key);
   }
-  // 判定系ポップは同時に1つだけ。状態が変わって新しい判定ポップを出すときは古い判定ポップを消す。
-  if(key&&(key.startsWith("check:")||key.startsWith("stamp:"))){
-    for(const [k,oldEl] of [...activeToasts])if(k.startsWith("check:")&&k!==key){oldEl.remove();activeToasts.delete(k)}
+  // 判定系ポップ（check:/stamp:）は全体で常に最大1個。
+  // 新しい判定結果が出たら、種類が違っても既存の判定ポップを置き換える。
+  if(isJudgement){
+    for(const child of [...box.children]){
+      const k=child.dataset.key||"";
+      if(k.startsWith("check:")||k.startsWith("stamp:"))removeToast(child);
+    }
   }
-  // 画面上のポップは最大TOAST_MAX個まで。超えたら古いものから必ず除去する。
-  const box=$("#toasts");
-  while(box.children.length>=TOAST_MAX){
-    const oldest=box.firstElementChild;
-    if(oldest.dataset.key&&activeToasts.get(oldest.dataset.key)===oldest)activeToasts.delete(oldest.dataset.key);
-    oldest.remove();
-  }
-  const el=document.createElement("div");el.className="toast";if(key)el.dataset.key=key;
-  const dismiss=()=>{el.remove();if(key&&activeToasts.get(key)===el)activeToasts.delete(key)};
+  // 画面上のポップ総数は最大TOAST_MAX個。超過分は古いものから必ず除去する。
+  while(box.children.length>=TOAST_MAX)removeToast(box.firstElementChild);
+  const el=document.createElement("div");el.className="toast";el.dataset.key=key;
+  const dismiss=()=>removeToast(el);
   el.innerHTML='<div class="msg"></div>';el.querySelector(".msg").textContent=msg;
   if(actionLabel){const b=document.createElement("button");b.textContent=actionLabel;b.onclick=()=>{actionFn&&actionFn();dismiss()};el.appendChild(b)}
   const x=document.createElement("button");x.className="x";x.textContent="×";x.onclick=dismiss;el.appendChild(x);
-  if(key)activeToasts.set(key,el);
-  box.appendChild(el);setTimeout(dismiss,ms||6000);
+  activeToasts.set(key,el);
+  box.appendChild(el);
+  // 念のため追加後も上限を厳守する（何らかの経路で増えていた場合の保険）。
+  while(box.children.length>TOAST_MAX)removeToast(box.firstElementChild);
+  toastTimers.set(key,setTimeout(dismiss,ms||6000));
 }
 function visitedCount(){return Object.keys(visits).filter(id=>byId.has(+id)).length}
 function updateProgress(){const n=visitedCount(),t=stations.length;$("#progress").textContent=t?`${n} / ${t.toLocaleString()}駅（${(n/t*100).toFixed(1)}%）`:""}
@@ -222,7 +249,7 @@ function onPos(p,manual){
   pos={lat:p.coords?p.coords.latitude:p.lat,lng:p.coords?p.coords.longitude:p.lng};
   accuracy=p.coords?p.coords.accuracy:null;
   if(Date.now()-lastPosSaveAt>10000){lastPosSaveAt=Date.now();localStorage.setItem(LS_POS,JSON.stringify({...pos,t:Date.now()}))}
-  const acq=activeToasts.get("loc:acquiring");if(acq){acq.remove();activeToasts.delete("loc:acquiring")}
+  removeToast(activeToasts.get("loc:acquiring"));
   $("#statuschip").textContent=manual?"指定した現在地を表示中":`現在地を表示中${accuracy?"（±"+Math.round(accuracy)+"m）":""}`;
   updatePosGraphics();
   if(!centeredOnce&&!userMoved&&map){centeredOnce=true;map.flyTo({center:[pos.lng,pos.lat],zoom:14,duration:1200})}
