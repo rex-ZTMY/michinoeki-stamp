@@ -1,17 +1,26 @@
 // 道の駅スタンプラリー Service Worker
 // HTMLと駅データはネットワーク優先（常に最新版を取得し、オフライン時のみキャッシュ）。
 // 版数を上げるたびに古いキャッシュは破棄される。
-const CACHE = "michinoeki-v3-20261224";
+const CACHE = "michinoeki-v4-20261224";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./data/stations.json",
-  "./icons/icon.svg"
+  "./icons/icon.svg",
+  "./icons/icon-180.png",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png"
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // アイコンPNGはGitHub Actions生成直後など一時的に無い場合があるため、
+  // 1つ失敗してもSW全体のインストールを失敗させない。
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => Promise.all(ASSETS.map((u) => c.add(u).catch(() => null))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener("activate", (e) => {
