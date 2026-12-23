@@ -1,0 +1,1 @@
+{"background_color": "#ffffff", "description": "訪れた道の駅をスタンプラリー形式で登録し、地図で見返せるWebアプリ", "display": "standalone", "icons": [{"purpose": "any", "sizes": "any", "src": "icons/icon.svg", "type": "image/svg+xml"}], "lang": "ja", "name": "道の駅スタンプラリー", "scope": ".", "short_name": "道の駅スタンプ", "start_url": ".", "theme_color": "#f57c00"}
