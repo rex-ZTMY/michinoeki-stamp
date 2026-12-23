@@ -106,21 +106,33 @@ let stations=[],byId=new Map(),visits={},settings={radius:300};
 try{visits=JSON.parse(localStorage.getItem(LS_VISITS)||"{}")}catch(e){visits={}}
 try{Object.assign(settings,JSON.parse(localStorage.getItem(LS_SET)||"{}"))}catch(e){}
 let map=null,mapReady=false,pos=null,accuracy=null,posMarker=null,userMoved=false,centeredOnce=false,specifyMode=false,watchId=null;
-let lastAutoCheckState=null;const autoSuppressed=new Set(),seenToastKeys=new Set();
+let lastAutoCheckState=null;const autoSuppressed=new Set(),seenToastKeys=new Set(),activeToasts=new Map();
 const saveVisits=()=>localStorage.setItem(LS_VISITS,JSON.stringify(visits));
 const saveSettings=()=>localStorage.setItem(LS_SET,JSON.stringify(settings));
 function haversine(a,b,c,d){const R=6371000,t=x=>x*Math.PI/180;const h=Math.sin(t(c-a)/2)**2+Math.cos(t(a))*Math.cos(t(c))*Math.sin(t(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
 function fmtDist(m){return m<1000?Math.round(m)+"m":(m/1000).toFixed(m<10000?1:0)+"km"}
 function toast(msg,actionLabel,actionFn,ms,key){
-  if(key){
+  // 同じ種類・同じ駅のポップが既に表示中なら、新しく出さず文面だけ静かに更新する
+  // （積み重ね・出し直し・タイマーのリセットはしない）。
+  if(key&&activeToasts.has(key)){
+    activeToasts.get(key).querySelector(".msg").textContent=msg;
+    return;
+  }
+  if(key&&key.startsWith("stamp:")){
     if(seenToastKeys.has(key))return;
     seenToastKeys.add(key);
   }
+  // 判定系ポップは同時に1つだけ。状態が変わって新しい判定ポップを出すときは古い判定ポップを消す。
+  if(key&&(key.startsWith("check:")||key.startsWith("stamp:"))){
+    for(const [k,oldEl] of [...activeToasts])if(k.startsWith("check:")&&k!==key){oldEl.remove();activeToasts.delete(k)}
+  }
   const el=document.createElement("div");el.className="toast";
+  const dismiss=()=>{el.remove();if(key&&activeToasts.get(key)===el)activeToasts.delete(key)};
   el.innerHTML='<div class="msg"></div>';el.querySelector(".msg").textContent=msg;
-  if(actionLabel){const b=document.createElement("button");b.textContent=actionLabel;b.onclick=()=>{actionFn&&actionFn();el.remove()};el.appendChild(b)}
-  const x=document.createElement("button");x.className="x";x.textContent="×";x.onclick=()=>el.remove();el.appendChild(x);
-  $("#toasts").appendChild(el);setTimeout(()=>el.remove(),ms||6000);
+  if(actionLabel){const b=document.createElement("button");b.textContent=actionLabel;b.onclick=()=>{actionFn&&actionFn();dismiss()};el.appendChild(b)}
+  const x=document.createElement("button");x.className="x";x.textContent="×";x.onclick=dismiss;el.appendChild(x);
+  if(key)activeToasts.set(key,el);
+  $("#toasts").appendChild(el);setTimeout(dismiss,ms||6000);
 }
 function visitedCount(){return Object.keys(visits).filter(id=>byId.has(+id)).length}
 function updateProgress(){const n=visitedCount(),t=stations.length;$("#progress").textContent=t?`${n} / ${t.toLocaleString()}駅（${(n/t*100).toFixed(1)}%）`:""}
@@ -155,11 +167,11 @@ function checkIn(method,auto){
   // auto=true は位置情報更新による自動判定。同じ状態が続く間は通知を繰り返さず、
   // 最寄り駅や登録状態など「状態」が変わったときだけ新たに通知する。
   // ボタン／地図タップによる手動判定（auto=false）は、その都度結果を表示する。
-  if(!pos){if(!auto)toast("現在地が取得できていません。位置情報を許可するか、地図で現在地を指定してください");return}
+  if(!pos){if(!auto)toast("現在地が取得できていません。位置情報を許可するか、地図で現在地を指定してください",null,null,6000,"check:nopos");return}
   if(method==="gps"&&accuracy&&accuracy>100){
     if(auto&&lastAutoCheckState==="accuracy")return;
     if(auto)lastAutoCheckState="accuracy";
-    toast(`GPS精度が粗いため判定を保留しました（±${Math.round(accuracy)}m）`);return;
+    toast(`GPS精度が粗いため判定を保留しました（±${Math.round(accuracy)}m）`,null,null,6000,"check:accuracy");return;
   }
   let hit=null,hitD=1e18,near=null,nearD=1e18;
   for(const s of stations){
@@ -179,12 +191,12 @@ function checkIn(method,auto){
     if(auto&&lastAutoCheckState===state)return;
     if(auto&&lastAutoCheckState===`hit:${near.id}`){lastAutoCheckState=state;return}
     if(auto)lastAutoCheckState=state;
-    toast(`「${near.name}」は登録済みです`);
+    toast(`「${near.name}」は登録済みです`,null,null,6000,`check:registered:${near.id}`);
   }else if(near){
     const state=`none:${near.id}:${settings.radius}`;
     if(auto&&lastAutoCheckState===state)return;
     if(auto)lastAutoCheckState=state;
-    toast(`半径${settings.radius}m内に未訪問の道の駅はありません（最寄り「${near.name}」まで${fmtDist(nearD)}）`);
+    toast(`半径${settings.radius}m内に未訪問の道の駅はありません（最寄り「${near.name}」まで${fmtDist(nearD)}）`,null,null,6000,`check:none:${near.id}`);
   }
 }
 function onPos(p,manual){
@@ -364,9 +376,9 @@ function renderSettings(){
     }catch(err){toast("読み込めませんでした。ファイル形式をご確認ください")}});
   };
 }
-$("#checkbtn").onclick=()=>{if(!pos){startWatch();toast("現在地を取得しています…")}else checkIn("gps",false)};
-$("#locbtn").onclick=()=>{userMoved=false;if(pos&&map)map.flyTo({center:[pos.lng,pos.lat],zoom:14});else{startWatch();toast("現在地を取得しています…")}};
-$("#statuschip").onclick=()=>toast("位置情報が使えない場合は、ブラウザのサイト設定で位置情報を許可してください。地図タップ指定や手動登録も使えます",null,null,8000);
+$("#checkbtn").onclick=()=>{if(!pos){startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}else checkIn("gps",false)};
+$("#locbtn").onclick=()=>{userMoved=false;if(pos&&map)map.flyTo({center:[pos.lng,pos.lat],zoom:14});else{startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}};
+$("#statuschip").onclick=()=>toast("位置情報が使えない場合は、ブラウザのサイト設定で位置情報を許可してください。地図タップ指定や手動登録も使えます",null,null,8000,"loc:help");
 $("#specifycancel").onclick=()=>{specifyMode=false;$("#specifybanner").style.display="none"};
 const searchEl=$("#search"),suggestEl=$("#suggest");
 searchEl.addEventListener("input",()=>{
