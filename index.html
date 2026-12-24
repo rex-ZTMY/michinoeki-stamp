@@ -35,8 +35,6 @@ main{flex:1;position:relative;overflow:hidden}
 #locbtn{position:absolute;right:12px;bottom:96px;width:48px;height:48px;border-radius:50%;border:none;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);font-size:22px;cursor:pointer;z-index:4;color:#1a73e8}
 #checkbtn{position:absolute;left:12px;right:72px;bottom:96px;padding:14px;border:none;border-radius:999px;background:#1a73e8;color:#fff;font-size:16px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;z-index:4}
 #statuschip{position:absolute;left:12px;top:10px;background:rgba(255,255,255,.95);border-radius:999px;padding:6px 12px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.2);z-index:4;cursor:pointer;max-width:80%}
-#specifybanner{position:absolute;left:12px;right:12px;top:48px;background:#202124;color:#fff;border-radius:12px;padding:12px 14px;display:none;z-index:6;font-size:15px}
-#specifybanner button{float:right;background:#5f6368;color:#fff;border:none;border-radius:8px;padding:6px 12px;cursor:pointer}
 nav{display:flex;background:#fff;border-top:1px solid #e0e0e0;padding-bottom:env(safe-area-inset-bottom);z-index:5}
 nav button{flex:1;padding:10px 0 8px;border:none;background:none;font-size:13px;color:#5f6368;cursor:pointer}
 nav button.active{color:#e65100;font-weight:700;border-top:3px solid #f57c00}
@@ -81,9 +79,8 @@ label.radio{display:inline-flex;gap:6px;align-items:center;margin-right:16px;fon
 <main>
   <section id="view-map" class="view active">
     <div id="map"></div>
-    <div id="mapfallback"><div>地図を読み込めませんでした。<br>通信環境をご確認ください。スタンプ帳からの手動登録は使えます。</div></div>
+    <div id="mapfallback"><div>地図を読み込めませんでした。<br>通信環境をご確認ください。スタンプ帳の閲覧は使えます。</div></div>
     <div id="statuschip">現在地を取得中…</div>
-    <div id="specifybanner">地図をタップして現在地を指定してください<button id="specifycancel">キャンセル</button></div>
     <button id="checkbtn">現在地で判定する</button>
     <button id="locbtn" title="現在地へ戻る">◎</button>
   </section>
@@ -103,12 +100,13 @@ label.radio{display:inline-flex;gap:6px;align-items:center;margin-right:16px;fon
 "use strict";
 const $=s=>document.querySelector(s);
 const LS_VISITS="michinoeki.visits.v1",LS_SET="michinoeki.settings.v1",LS_POS="michinoeki.lastpos.v1",LS_NOTIFY="michinoeki.notify.v1";
-let stations=[],byId=new Map(),visits={},settings={radius:300,notify:true,notifyDist:1000};
+let stations=[],byId=new Map(),visits={},settings={radius:300,notify:true,registerNotify:true,notifyDist:1000};
 try{visits=JSON.parse(localStorage.getItem(LS_VISITS)||"{}")}catch(e){visits={}}
 try{Object.assign(settings,JSON.parse(localStorage.getItem(LS_SET)||"{}"))}catch(e){}
 if(![500,1000,2000].includes(settings.notifyDist))settings.notifyDist=1000;
 settings.notify=settings.notify!==false;
-let map=null,mapReady=false,pos=null,accuracy=null,posMarker=null,userMoved=false,centeredOnce=false,specifyMode=false,watchId=null;
+settings.registerNotify=settings.registerNotify!==false;
+let map=null,mapReady=false,pos=null,accuracy=null,posMarker=null,userMoved=false,centeredOnce=false,watchId=null;
 let lastAutoCheckState=null;const autoSuppressed=new Set(),seenToastKeys=new Set(),activeToasts=new Map();
 const TOAST_MAX=2,shownAutoInfo=new Set();let lastAutoInfoAt=0,lastCheckAt=0,lastCheckPos=null,lastPosSaveAt=0;
 const saveVisits=()=>localStorage.setItem(LS_VISITS,JSON.stringify(visits));
@@ -200,7 +198,7 @@ function updatePosGraphics(){
   if(acc)acc.setData(circleGeo(pos.lng,pos.lat,Math.max(accuracy||0,10)));
   if(rad)rad.setData(circleGeo(pos.lng,pos.lat,settings.radius));
 }
-function register(s,method,silent){
+function register(s,method,silent,auto){
   if(visits[s.id])return false;
   autoSuppressed.delete(s.id);
   const date=new Date().toISOString();
@@ -210,6 +208,7 @@ function register(s,method,silent){
     delete visits[s.id];autoSuppressed.add(s.id);lastAutoCheckState=`suppressed:${s.id}`;
     saveVisits();refreshPins();renderBook();
   },10000,`stamp:${s.id}:${date}`);
+  if(auto&&method==="gps"&&settings.registerNotify)notifyRegistered(s);
   return true;
 }
 function autoInfoToast(state,msg,key){
@@ -248,6 +247,31 @@ function playChime(){
     });
   }catch(e){}
 }
+function playRegisterChime(){
+  // 登録通知音: 接近通知（2音）と聞き分けられる上昇する3音。
+  if(!audioCtx)return;
+  try{
+    if(audioCtx.state==="suspended")audioCtx.resume();
+    const t0=audioCtx.currentTime;
+    [659.25,880,1318.5].forEach((freq,i)=>{
+      const osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
+      osc.type="sine";osc.frequency.value=freq;
+      gain.gain.setValueAtTime(0.0001,t0+i*0.16);
+      gain.gain.exponentialRampToValueAtTime(0.28,t0+i*0.16+0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001,t0+i*0.16+0.5);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0+i*0.16);osc.stop(t0+i*0.16+0.55);
+    });
+  }catch(e){}
+}
+function notifyRegistered(s){
+  // 自動登録時の通知: 登録ポップに加えて音・バイブ・スマホ通知で知らせる。
+  if(navigator.vibrate)try{navigator.vibrate([300,100,300,100,500])}catch(e){}
+  playRegisterChime();
+  if("Notification" in window&&Notification.permission==="granted"){
+    try{new Notification("道の駅スタンプラリー",{body:`「${s.name}」をスタンプ登録しました`,tag:`stamp-${s.id}`})}catch(e){}
+  }
+}
 function checkApproach(){
   // 未登録の駅が通知距離内に入ったら知らせる。同じ駅は10分に1回まで。
   // 複数駅が対象でも通知は最寄りの1駅のみ。密集地で別駅が連続通知しないよう
@@ -281,8 +305,8 @@ function checkApproach(){
 function checkIn(method,auto){
   // auto=true は位置情報更新による自動判定。同じ状態が続く間は通知を繰り返さず、
   // 最寄り駅や登録状態など「状態」が変わったときだけ新たに通知する。
-  // ボタン／地図タップによる手動判定（auto=false）は、その都度結果を表示する。
-  if(!pos){if(!auto)toast("現在地が取得できていません。位置情報を許可するか、地図で現在地を指定してください",null,null,6000,"check:nopos");return}
+  // ボタンによる判定（auto=false）は、その都度結果を表示する。
+  if(!pos){if(!auto)toast("現在地が取得できていません。位置情報を許可してください",null,null,6000,"check:nopos");return}
   if(method==="gps"&&accuracy&&accuracy>100){
     if(auto){lastAutoCheckState="accuracy";autoInfoToast("accuracy",`GPS精度が粗いため判定を保留しました（±${Math.round(accuracy)}m）`,"check:accuracy")}
     else toast(`GPS精度が粗いため判定を保留しました（±${Math.round(accuracy)}m）`,null,null,6000,"check:accuracy");
@@ -300,7 +324,7 @@ function checkIn(method,auto){
   }
   if(hit){
     if(auto)lastAutoCheckState=`hit:${hit.id}`;
-    register(hit,method);
+    register(hit,method,false,auto);
   }else if(near&&visits[near.id]&&nearD<=settings.radius){
     const state=`registered:${near.id}:${settings.radius}`;
     if(auto&&lastAutoCheckState===state)return;
@@ -314,15 +338,15 @@ function checkIn(method,auto){
     else toast(`半径${settings.radius}m内に未訪問の道の駅はありません（最寄り「${near.name}」まで${fmtDist(nearD)}）`,null,null,6000,`check:none:${near.id}`);
   }
 }
-function onPos(p,manual){
+function onPos(p){
   pos={lat:p.coords?p.coords.latitude:p.lat,lng:p.coords?p.coords.longitude:p.lng};
   accuracy=p.coords?p.coords.accuracy:null;
   if(Date.now()-lastPosSaveAt>10000){lastPosSaveAt=Date.now();localStorage.setItem(LS_POS,JSON.stringify({...pos,t:Date.now()}))}
   removeToast(activeToasts.get("loc:acquiring"));
-  $("#statuschip").textContent=manual?"指定した現在地を表示中":`現在地を表示中${accuracy?"（±"+Math.round(accuracy)+"m）":""}`;
+  $("#statuschip").textContent=`現在地を表示中${accuracy?"（±"+Math.round(accuracy)+"m）":""}`;
   updatePosGraphics();
   if(!centeredOnce&&!userMoved&&map){centeredOnce=true;map.flyTo({center:[pos.lng,pos.lat],zoom:14,duration:1200})}
-  if(!manual){
+  {
     // watchPositionの更新ごとに判定しない。4秒未満かつ移動20m未満なら間引く。
     const now=Date.now();
     const moved=lastCheckPos?haversine(lastCheckPos.lat,lastCheckPos.lng,pos.lat,pos.lng):1e18;
@@ -333,7 +357,7 @@ function onPos(p,manual){
 function startWatch(){
   if(!("geolocation" in navigator)){$("#statuschip").textContent="位置情報が使えない環境です（対処を見る）";return}
   if(watchId!==null)return;
-  watchId=navigator.geolocation.watchPosition(p=>onPos(p,false),err=>{
+  watchId=navigator.geolocation.watchPosition(p=>onPos(p),err=>{
     $("#statuschip").textContent="位置情報が許可されていません（対処を見る）";
   },{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
 }
@@ -398,11 +422,6 @@ function initMap(){
       map.getSource("stations").getClusterExpansionZoom(f.properties.cluster_id).then(z=>map.easeTo({center:f.geometry.coordinates,zoom:z}));
     });
     map.on("click","pins",e=>{const s=byId.get(e.features[0].properties.id);if(s)showDetail(s)});
-    map.on("click",e=>{
-      if(!specifyMode)return;
-      specifyMode=false;$("#specifybanner").style.display="none";
-      onPos({lat:e.lngLat.lat,lng:e.lngLat.lng},true);checkIn("manual",false);
-    });
     updatePosGraphics();
   });
 }
@@ -417,13 +436,12 @@ function showDetail(s){
     <div class="small">${s.prefecture} ／ 緯度 ${s.latitude.toFixed(5)} 経度 ${s.longitude.toFixed(5)}<br>
     現在地から ${dist} ／ ${v?`訪問済み（${new Date(v.date).toLocaleDateString("ja-JP")}・${v.method==="gps"?"GPS":"手動"}登録）`:"未訪問"}</div>
     <div>
-      ${v?`<button class="btn gray" id="d-remove">登録を取り消す</button>`:`<button class="btn" id="d-add">スタンプ登録する</button>`}
+      ${v?`<button class="btn gray" id="d-remove">登録を取り消す</button>`:`<div class="small">スタンプ登録は、実際に現地へ行ってGPS判定で自動登録されます。</div>`}
       <a class="btn blue" target="_blank" rel="noopener" href="https://www.google.com/search?q=${q}">公式情報を検索</a>
       <a class="btn gray" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${s.latitude},${s.longitude}">地図アプリで開く</a>
     </div>`;
   sheet.style.display="block";
-  const add=$("#d-add"),rem=$("#d-remove");
-  if(add)add.onclick=()=>{register(s,"manual");showDetail(s)};
+  const rem=$("#d-remove");
   if(rem)rem.onclick=()=>{delete visits[s.id];autoSuppressed.add(s.id);lastAutoCheckState=`suppressed:${s.id}`;saveVisits();refreshPins();renderBook();showDetail(s);toast("登録を取り消しました",null,null,6000,"info:removed")};
 }
 function switchView(name){
@@ -469,17 +487,17 @@ function renderSettings(){
   <div class="card"><b>判定半径</b><div>
     ${[100,300,500].map(r=>`<label class="radio"><input type="radio" name="radius" value="${r}" ${settings.radius===r?"checked":""}>${r}m</label>`).join("")}
   </div><div class="small">現在地がこの半径内に入ると、未訪問の道の駅を自動でスタンプ登録します。</div></div>
-  <div class="card"><b>接近通知</b><div>
-    <label class="radio"><input type="checkbox" id="s-notify" ${settings.notify?"checked":""}>通知する</label>
+  <div class="card"><b>通知</b><div>
+    <label class="radio"><input type="checkbox" id="s-notify" ${settings.notify?"checked":""}>接近通知</label>
+    <label class="radio"><input type="checkbox" id="s-register-notify" ${settings.registerNotify?"checked":""}>登録通知</label>
   </div><div>通知距離：
     ${[500,1000,2000].map(r=>`<label class="radio"><input type="radio" name="notifyDist" value="${r}" ${settings.notifyDist===r?"checked":""}>${r<1000?r+"m":(r/1000)+"km"}</label>`).join("")}
   </div><div>
     <button class="btn gray" id="s-notify-perm">${!("Notification" in window)?"スマホの通知はこの環境では使えません":Notification.permission==="granted"?"スマホの通知は許可済みです":Notification.permission==="denied"?"スマホの通知はブロックされています":"スマホの通知を許可する"}</button>
-  </div><div class="small">未登録の道の駅が通知距離内に入ると、ポップ・通知音・バイブレーションでお知らせします（同じ駅は10分に1回まで。登録済みの駅では通知しません）。アプリを開いている間（画面表示中）のみ動作し、アプリを閉じた状態では通知できません。音・バイブレーション・スマホ通知の可否は端末やブラウザによります（iPhoneのスマホ通知は、ホーム画面に追加した場合のみ使えます）。</div></div>
+  </div><div class="small">未登録の道の駅が通知距離内に入ると、ポップ・通知音・バイブレーションでお知らせします（同じ駅は10分に1回まで。登録済みの駅では通知しません）。登録通知は、判定範囲に入って自動登録されたときに音・バイブレーション・スマホ通知でお知らせします。アプリを開いている間（画面表示中）のみ動作し、アプリを閉じた状態では通知できません。音・バイブレーション・スマホ通知の可否は端末やブラウザによります（iPhoneのスマホ通知は、ホーム画面に追加した場合のみ使えます）。</div></div>
   <div class="card"><b>位置情報</b><div>
     <button class="btn blue" id="s-locate">位置情報を取得する</button>
-    <button class="btn gray" id="s-specify">地図で現在地を指定する</button>
-  </div><div class="small">位置情報を許可すると、開いたときに現在地周辺を表示し、半径内の駅を自動登録します。許可しない場合も地図・一覧・手動登録は使えます。</div></div>
+  </div><div class="small">位置情報を許可すると、開いたときに現在地周辺を表示し、半径内の駅を自動登録します。許可しない場合も地図・一覧の閲覧は使えますが、スタンプ登録はできません。</div></div>
   <div class="card"><b>記録のバックアップ</b><div>
     <button class="btn gray" id="s-export">バックアップを取る</button>
     <label class="btn gray">バックアップを読み込む<input type="file" id="s-import" accept="application/json" hidden></label>
@@ -490,6 +508,7 @@ function renderSettings(){
     ホーム画面に追加すると、アプリのように使えます（iPhone: Safariの共有ボタン→「ホーム画面に追加」）。
   </div></div>`;
   document.querySelectorAll("input[name=radius]").forEach(r=>r.onchange=()=>{settings.radius=+r.value;saveSettings();updatePosGraphics();$("#checkbtn").textContent=`現在地で判定する（半径${settings.radius}m）`;toast(`判定半径を${settings.radius}mにしました`,null,null,6000,"info:radius")});
+  $("#s-register-notify").onchange=e=>{settings.registerNotify=e.target.checked;saveSettings();toast(settings.registerNotify?"登録通知をONにしました":"登録通知をOFFにしました",null,null,6000,"info:register-notify")};
   $("#s-notify").onchange=e=>{settings.notify=e.target.checked;saveSettings();toast(settings.notify?"接近通知をONにしました":"接近通知をOFFにしました",null,null,6000,"info:notify")};
   document.querySelectorAll("input[name=notifyDist]").forEach(r=>r.onchange=()=>{settings.notifyDist=+r.value;saveSettings();toast(`通知距離を${settings.notifyDist<1000?settings.notifyDist+"m":(settings.notifyDist/1000)+"km"}にしました`,null,null,6000,"info:notify-dist")});
   $("#s-notify-perm").onclick=async()=>{
@@ -504,7 +523,6 @@ function renderSettings(){
     }catch(e){toast("スマホの通知を設定できませんでした",null,null,6000,"info:notify-perm")}
   };
   $("#s-locate").onclick=()=>{switchView("map");startWatch();if(pos)map&&map.flyTo({center:[pos.lng,pos.lat],zoom:14})};
-  $("#s-specify").onclick=()=>{switchView("map");specifyMode=true;$("#specifybanner").style.display="block"};
   $("#s-export").onclick=()=>{
     const blob=new Blob([JSON.stringify({visits,settings,exportedAt:new Date().toISOString()},null,2)],{type:"application/json"});
     const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="michinoeki-stamps.json";a.click();URL.revokeObjectURL(a.href);
@@ -520,8 +538,7 @@ function renderSettings(){
 }
 $("#checkbtn").onclick=()=>{if(!pos){startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}else checkIn("gps",false)};
 $("#locbtn").onclick=()=>{userMoved=false;if(pos&&map)map.flyTo({center:[pos.lng,pos.lat],zoom:14});else{startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}};
-$("#statuschip").onclick=()=>toast("位置情報が使えない場合は、ブラウザのサイト設定で位置情報を許可してください。地図タップ指定や手動登録も使えます",null,null,8000,"loc:help");
-$("#specifycancel").onclick=()=>{specifyMode=false;$("#specifybanner").style.display="none"};
+$("#statuschip").onclick=()=>toast("位置情報が使えない場合は、ブラウザのサイト設定で位置情報を許可してください。スタンプ登録にはGPS判定が必要です",null,null,8000,"loc:help");
 const searchEl=$("#search"),suggestEl=$("#suggest");
 searchEl.addEventListener("input",()=>{
   const q=searchEl.value.trim();
