@@ -405,9 +405,9 @@ function renderSettings(){
     <button class="btn gray" id="s-specify">地図で現在地を指定する</button>
   </div><div class="small">位置情報を許可すると、開いたときに現在地周辺を表示し、半径内の駅を自動登録します。許可しない場合も地図・一覧・手動登録は使えます。</div></div>
   <div class="card"><b>記録のバックアップ</b><div>
-    <button class="btn gray" id="s-export">JSONを書き出す</button>
-    <label class="btn gray">JSONを読み込む<input type="file" id="s-import" accept="application/json" hidden></label>
-  </div><div class="small">記録はこのブラウザ内に保存されます。機種変更やブラウザのデータ削除に備えて、ときどき書き出しておくのがおすすめです。</div></div>
+    <button class="btn gray" id="s-export">バックアップを取る</button>
+    <label class="btn gray">バックアップを読み込む<input type="file" id="s-import" accept="application/json" hidden></label>
+  </div><div class="small">記録はこのブラウザ内に保存されます。iPhoneではSafariで開いた場合とホーム画面のアイコンから開いた場合で記録が別々になるため、どちらか一方（ホーム画面がおすすめ）で使い続けてください。移すときは、元の画面でバックアップを取り、移行先でバックアップを読み込んでください。機種変更やデータ削除に備えて、ときどきバックアップを取るのもおすすめです。</div></div>
   <div class="card"><b>出典・ライセンス</b><div class="small">
     道の駅データ: マッハーツール「道の駅オープンデータ」（CC BY 4.0）。駅名・登録は国土交通省第65回登録、座標は国土数値情報P35等に基づきます。座標は目安です。<br>
     地図: © OpenStreetMap contributors / OpenMapTiles / OpenFreeMap<br>
@@ -425,8 +425,8 @@ function renderSettings(){
     f.text().then(t=>{try{
       const d=JSON.parse(t);const v=d.visits||d;
       let added=0;for(const id in v){if(byId.has(+id)&&v[id]&&v[id].date){if(!visits[id])added++;visits[id]=v[id]}}
-      saveVisits();refreshPins();renderBook();toast(`読み込みました（新規${added}駅）`,null,null,6000,"info:import");
-    }catch(err){toast("読み込めませんでした。ファイル形式をご確認ください",null,null,6000,"info:import-error")}});
+      saveVisits();refreshPins();renderBook();toast(`バックアップを読み込みました（新規${added}駅）`,null,null,6000,"info:import");
+    }catch(err){toast("バックアップを読み込めませんでした。バックアップファイルをご確認ください",null,null,6000,"info:import-error")}});
   };
 }
 $("#checkbtn").onclick=()=>{if(!pos){startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}else checkIn("gps",false)};
