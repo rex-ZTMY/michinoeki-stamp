@@ -1,7 +1,7 @@
 // 道の駅スタンプラリー Service Worker
 // HTMLと駅データはネットワーク優先（常に最新版を取得し、オフライン時のみキャッシュ）。
 // 版数を上げるたびに古いキャッシュは破棄される。
-const CACHE = "michinoeki-v13-20261230";
+const CACHE = "michinoeki-v14-20261230";
 const ASSETS = [
   "./",
   "./index.html",
