@@ -35,6 +35,7 @@ main{flex:1;position:relative;overflow:hidden}
 #locbtn{position:absolute;right:12px;bottom:96px;width:48px;height:48px;border-radius:50%;border:none;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);font-size:22px;cursor:pointer;z-index:4;color:#1a73e8}
 #checkbtn{position:absolute;left:12px;right:72px;bottom:96px;padding:14px;border:none;border-radius:999px;background:#1a73e8;color:#fff;font-size:16px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;z-index:4}
 #checkbtn.disabled{background:#9e9e9e;font-size:13px}
+#photobtn{position:absolute;left:12px;bottom:132px;padding:11px 16px;border:none;border-radius:999px;background:#fff;color:#263238;font-size:15px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;z-index:4;display:none}
 #checkbtn.ready{background:#e53935;animation:stampPulse 1.2s ease-in-out infinite}
 @keyframes stampPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
 #statuschip{position:absolute;left:12px;top:10px;background:rgba(255,255,255,.95);border-radius:999px;padding:6px 12px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.2);z-index:4;cursor:pointer;max-width:80%}
@@ -108,6 +109,7 @@ label.radio{display:inline-flex;gap:6px;align-items:center;margin-right:16px;fon
     <div id="mapfallback"><div>地図を読み込めませんでした。<br>通信環境をご確認ください。スタンプ帳の閲覧は使えます。</div></div>
     <div id="statuschip">現在地を取得中…</div>
     <button id="checkbtn" class="disabled">スタンプを押す</button>
+    <button id="photobtn">📸 記念写真</button>
     <button id="locbtn" title="現在地を追跡する">◎</button>
     <button id="compassbtn" title="地図の向き：ノースアップ（上が北）。タップでヘディングアップに切り替え"><span class="arrow" id="compassarrow">↑</span>N</button>
     <div id="routeinfo"></div>
@@ -343,6 +345,7 @@ function findStampTarget(){
   return hit?{station:hit,dist:hitD}:null;
 }
 function updateStampButton(){
+  if(typeof updatePhotoButton==="function")updatePhotoButton();
   const btn=$("#checkbtn");if(!btn)return;
   const ready=!!findStampTarget();
   btn.classList.toggle("ready",ready);
@@ -578,6 +581,7 @@ function renderSettings(){
   };
 }
 $("#checkbtn").onclick=()=>pressStamp();
+$("#photobtn").onclick=()=>{const t=photoTargetStation();if(t)openPhotoShare(t.station)};
 $("#locbtn").onclick=()=>{userMoved=false;if(pos&&map)map.flyTo({center:[pos.lng,pos.lat],zoom:14});else{startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}};
 $("#statuschip").onclick=()=>toast("位置情報が使えない場合は、ブラウザのサイト設定で位置情報を許可してください。スタンプ登録にはGPS判定が必要です",null,null,8000,"loc:help");
 const searchEl=$("#search"),suggestEl=$("#suggest");
@@ -966,6 +970,99 @@ showDetail=function(s){
     e.target.className=`btn ${settings.avoidTollHighway?"blue":"gray"}`;
   };
 };
+
+// --- 記念写真（カメラ／写真選択＋スタンプ風ロゴ合成＋共有） ---
+const STAMP_LOGO_SVG=`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 200 200"><circle cx="100" cy="100" r="92" fill="none" stroke="#d32f2f" stroke-width="7"/><circle cx="100" cy="100" r="76" fill="none" stroke="#d32f2f" stroke-width="2.5"/><path d="M45 128 L82 78 L105 108 L122 88 L158 128 Z" fill="none" stroke="#d32f2f" stroke-width="5" stroke-linejoin="round"/><rect x="82" y="112" width="38" height="24" fill="none" stroke="#d32f2f" stroke-width="4"/><path d="M76 112 L101 96 L126 112" fill="none" stroke="#d32f2f" stroke-width="4"/><rect x="95" y="120" width="12" height="16" fill="#d32f2f"/><circle cx="138" cy="62" r="11" fill="none" stroke="#d32f2f" stroke-width="4"/><text x="100" y="160" text-anchor="middle" font-size="19" font-weight="bold" fill="#d32f2f" letter-spacing="3">道の駅</text><text x="100" y="48" text-anchor="middle" font-size="11" fill="#d32f2f" letter-spacing="2">MICHINOEKI</text></svg>`;
+function photoTargetStation(){
+  if(!pos||(accuracy&&accuracy>100))return null;
+  const near=nearestStation();
+  return near&&near.dist<=STAMP_RADIUS?near:null;
+}
+function updatePhotoButton(){
+  const b=$("#photobtn");if(!b)return;
+  b.style.display=photoTargetStation()?"block":"none";
+}
+function photoOverlay(){
+  let ov=document.querySelector("#photo-overlay");
+  if(!ov){ov=document.createElement("div");ov.id="photo-overlay";ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px";document.body.appendChild(ov)}
+  ov.style.display="flex";return ov;
+}
+function openPhotoShare(st){
+  const ov=photoOverlay();
+  ov.innerHTML=`<div style="color:#fff;font-weight:700;font-size:17px">📸 記念写真</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
+      <button class="btn blue" id="photo-camera">📷 カメラで撮る</button>
+      <button class="btn orange" id="photo-pick">🖼 写真を選ぶ</button>
+      <button class="btn gray" id="photo-illust">🎨 イラスト版</button>
+      <button class="btn gray" id="photo-cancel">×</button>
+    </div>
+    <input type="file" id="photo-input-camera" accept="image/*" capture="environment" style="display:none">
+    <input type="file" id="photo-input-pick" accept="image/*" style="display:none">`;
+  ov.querySelector("#photo-cancel").onclick=()=>{ov.style.display="none"};
+  ov.querySelector("#photo-illust").onclick=()=>{ov.style.display="none";shareMemorial(st)};
+  const cam=ov.querySelector("#photo-input-camera"),pick=ov.querySelector("#photo-input-pick");
+  ov.querySelector("#photo-camera").onclick=()=>cam.click();
+  ov.querySelector("#photo-pick").onclick=()=>pick.click();
+  const onFile=async e=>{
+    const f=e.target.files&&e.target.files[0];e.target.value="";
+    if(!f)return;
+    try{await composePhotoShare(f,st)}catch(err){toast("記念写真を作れませんでした",null,null,6000,"photo:error")}
+  };
+  cam.onchange=onFile;pick.onchange=onFile;
+}
+async function composePhotoShare(file,st){
+  const bmp=await createImageBitmap(file).catch(()=>null);
+  let img=bmp;
+  if(!img){
+    img=new Image();
+    await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=URL.createObjectURL(file)});
+  }
+  const scale=Math.min(1,1600/Math.max(img.width,img.height));
+  const W=Math.round(img.width*scale),H=Math.round(img.height*scale);
+  const c=document.createElement("canvas");c.width=W;c.height=H;
+  const x=c.getContext("2d");
+  x.drawImage(img,0,0,W,H);
+  // スタンプ風ロゴ（右下、少し傾けて半透明）
+  const size=Math.round(Math.min(W,H)*0.34);
+  const logo=new Image();
+  await new Promise(r=>{logo.onload=r;logo.onerror=r;logo.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(STAMP_LOGO_SVG)});
+  if(logo.width){
+    x.save();
+    x.globalAlpha=0.88;
+    x.translate(W-size/2-Math.round(W*0.02),H-size/2-Math.round(H*0.10));
+    x.rotate(-8*Math.PI/180);
+    x.drawImage(logo,-size/2,-size/2,size,size);
+    x.restore();
+  }
+  // 駅名・日付（左下）
+  const title=cfStationName(st),dateStr=new Date().toLocaleDateString("ja-JP");
+  const fs=Math.max(22,Math.round(W*0.038));
+  x.font=`bold ${fs}px sans-serif`;
+  const tw=Math.max(x.measureText(title).width,x.measureText(dateStr).width);
+  const bh=fs*2.6;
+  x.fillStyle="rgba(255,255,255,.85)";x.fillRect(0,H-bh,tw+fs*1.2,bh);
+  x.fillStyle="#263238";x.textAlign="left";
+  x.fillText(title,fs*0.6,H-bh+fs*1.15);
+  x.font=`${Math.round(fs*0.8)}px sans-serif`;
+  x.fillText(dateStr,fs*0.6,H-fs*0.45);
+  const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",0.9));
+  const text=`${title}でスタンプを押しました${CF.emoji} #スタンプラリー`;
+  const imgUrl=URL.createObjectURL(blob);
+  const ov=photoOverlay();
+  ov.innerHTML=`<img src="${imgUrl}" style="max-width:100%;max-height:65vh;border-radius:12px">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
+      <button class="btn blue" id="photo-share">シェア</button>
+      <button class="btn gray" id="photo-close">×</button>
+    </div>`;
+  ov.querySelector("#photo-close").onclick=()=>{ov.style.display="none"};
+  ov.querySelector("#photo-share").onclick=async()=>{
+    const f=new File([blob],"stamp-photo.jpg",{type:"image/jpeg"});
+    if(navigator.canShare&&navigator.canShare({files:[f]})){
+      try{await navigator.share({files:[f],text:text+" "+CF.url});return}catch(e){if(e&&e.name==="AbortError")return}
+    }
+    try{await navigator.share({text:text+" "+CF.url})}catch(e){}
+  };
+}
 // --- 記念画像共有（登録直後ポップから） ---
 async function shareMemorial(s){
   try{
@@ -1001,7 +1098,7 @@ async function shareMemorial(s){
 const _cfRegister=register;
 register=function(s,method,silent,auto){
   const ok=_cfRegister(s,method,silent,auto);
-  if(ok&&!silent)setTimeout(()=>toast("📸 記念画像を共有できます","共有する",()=>shareMemorial(s),10000,`share:${s.id}:${Date.now()}`),300);
+  if(ok&&!silent)setTimeout(()=>toast("📸 記念写真を撮れます","記念写真",()=>openPhotoShare(s),10000,`share:${s.id}:${Date.now()}`),300);
   return ok;
 };
 // --- 検索履歴・近い順候補・検索バー✕ ---
