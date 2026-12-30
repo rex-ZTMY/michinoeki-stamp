@@ -36,6 +36,14 @@ main{flex:1;position:relative;overflow:hidden}
 #checkbtn{position:absolute;left:12px;right:72px;bottom:96px;padding:14px;border:none;border-radius:999px;background:#1a73e8;color:#fff;font-size:16px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;z-index:4}
 #checkbtn.disabled{background:#9e9e9e;font-size:13px}
 #photobtn{position:absolute;left:12px;bottom:132px;padding:11px 16px;border:none;border-radius:999px;background:#fff;color:#263238;font-size:15px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;z-index:4;display:none}
+
+.book-photo-thumb{width:54px;height:54px;object-fit:cover;border-radius:8px;margin-left:auto;flex:none;cursor:pointer;border:1px solid #dadce0}
+.station-photos{margin-top:10px}
+.station-photos .ph-grid{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.station-photos figure{margin:0;width:96px;text-align:center}
+.station-photos figure img{width:96px;height:96px;object-fit:cover;border-radius:8px;cursor:pointer;border:1px solid #dadce0}
+.station-photos figcaption{font-size:11px;color:#5f6368}
+.station-photos .ph-del{font-size:11px;padding:2px 8px;margin-top:2px}
 #checkbtn.ready{background:#e53935;animation:stampPulse 1.2s ease-in-out infinite}
 @keyframes stampPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
 #statuschip{position:absolute;left:12px;top:10px;background:rgba(255,255,255,.95);border-radius:999px;padding:6px 12px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.2);z-index:4;cursor:pointer;max-width:80%}
@@ -523,6 +531,7 @@ function renderBook(){
       +(list.length>300?`<div class="small">ほか ${list.length-300}駅（検索で絞り込んでください）</div>`:"")
       +(list.length===0?`<div class="small">該当する駅がありません</div>`:"");
     document.querySelectorAll("#blist .station").forEach(d=>d.onclick=()=>showDetail(byId.get(+d.dataset.id)));
+    attachBookPhotoThumbs();
   };
   renderList();
   $("#bq").oninput=e=>{bookQ=e.target.value.trim();renderList()};
@@ -546,7 +555,7 @@ function renderSettings(){
   <div class="card"><b>記録のバックアップ</b><div>
     <button class="btn gray" id="s-export">バックアップを取る</button>
     <label class="btn gray">バックアップを読み込む<input type="file" id="s-import" accept="application/json" hidden></label>
-  </div><div class="small">記録はこのブラウザ内に保存されます。iPhoneではSafariで開いた場合とホーム画面のアイコンから開いた場合で記録が別々になるため、どちらか一方（ホーム画面がおすすめ）で使い続けてください。移すときは、元の画面でバックアップを取り、移行先でバックアップを読み込んでください。機種変更やデータ削除に備えて、ときどきバックアップを取るのもおすすめです。</div></div>
+  </div><div class="small">記録はこのブラウザ内に保存されます。iPhoneではSafariで開いた場合とホーム画面のアイコンから開いた場合で記録が別々になるため、どちらか一方（ホーム画面がおすすめ）で使い続けてください。移すときは、元の画面でバックアップを取り、移行先でバックアップを読み込んでください。機種変更やデータ削除に備えて、ときどきバックアップを取るのもおすすめです。記念写真は端末内に保存され、スタンプ帳や駅詳細から見返せますが、バックアップファイルには含まれません。</div></div>
   <div class="card"><b>出典・ライセンス</b><div class="small">
     道の駅データ: マッハーツール「道の駅オープンデータ」（CC BY 4.0）。駅名・登録は国土交通省第65回登録、座標は国土数値情報P35等に基づきます。座標は目安です。<br>
     地図: © OpenStreetMap contributors / OpenMapTiles / OpenFreeMap<br>
@@ -960,8 +969,9 @@ showDetail=function(s){
     <div style="margin:10px 0 4px"><b style="font-size:14px">経路案内</b><br>
     <button class="btn blue" id="sheet-route-car">🚗 車で案内</button>
     <button class="btn blue" id="sheet-route-foot">🚶 歩いて案内</button>
-    <button class="btn ${settings.avoidTollHighway?"blue":"gray"}" id="sheet-avoid-toggle">🚗 有料・高速：${settings.avoidTollHighway?"使わない":"使う"}</button></div>`;
+    <button class="btn ${settings.avoidTollHighway?"blue":"gray"}" id="sheet-avoid-toggle">🚗 有料・高速：${settings.avoidTollHighway?"使わない":"使う"}</button></div><div id="station-photos"></div>`;
   sheet.appendChild(div);
+  renderStationPhotos(div.querySelector("#station-photos"),String(s.id));
   $("#sheet-route-car").onclick=()=>showRoute(s,"car");
   $("#sheet-route-foot").onclick=()=>showRoute(s,"foot");
   $("#sheet-avoid-toggle").onclick=e=>{
@@ -1046,6 +1056,7 @@ async function composePhotoShare(file,st){
   x.font=`${Math.round(fs*0.8)}px sans-serif`;
   x.fillText(dateStr,fs*0.6,H-fs*0.45);
   const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",0.9));
+  saveMemorialPhoto(String(st.id),c,title);
   const text=`${title}でスタンプを押しました${CF.emoji} #スタンプラリー`;
   const imgUrl=URL.createObjectURL(blob);
   const ov=photoOverlay();
@@ -1075,6 +1086,7 @@ async function shareMemorial(s){
     x.font="40px sans-serif";x.fillText(s.prefecture,600,440);
     x.font="36px sans-serif";x.fillText(new Date().toLocaleDateString("ja-JP"),600,580);
     const blob=await new Promise(r=>c.toBlob(r,"image/png"));
+    saveMemorialPhoto(String(s.id),c,cfStationName(s));
     const text=`${cfStationName(s)}でスタンプを押しました${CF.emoji} #スタンプラリー`;
     const imgUrl=URL.createObjectURL(blob);
     let ov=document.querySelector("#share-overlay");
@@ -1101,6 +1113,156 @@ register=function(s,method,silent,auto){
   if(ok&&!silent)setTimeout(()=>toast("📸 記念写真を撮れます","記念写真",()=>openPhotoShare(s),10000,`share:${s.id}:${Date.now()}`),300);
   return ok;
 };
+
+// ---------- 記念写真の保存・振り返り（IndexedDB） ----------
+const PHOTO_DB_NAME="michinoeki-photos";
+function photoDBOpen(){
+  return new Promise((res,rej)=>{
+    if(!window.indexedDB){rej(new Error("indexedDB unavailable"));return}
+    const req=indexedDB.open(PHOTO_DB_NAME,1);
+    req.onupgradeneeded=()=>{
+      const db=req.result;
+      if(!db.objectStoreNames.contains("photos")){
+        const st=db.createObjectStore("photos",{keyPath:"id"});
+        st.createIndex("stationKey","stationKey",{unique:false});
+      }
+    };
+    req.onsuccess=()=>res(req.result);
+    req.onerror=()=>rej(req.error);
+  });
+}
+function photoReq(req){return new Promise((res,rej)=>{req.onsuccess=()=>res(req.result);req.onerror=()=>rej(req.error)})}
+async function photoObjectStore(mode){
+  const db=await photoDBOpen();
+  return db.transaction("photos",mode).objectStore("photos");
+}
+async function downscalePhotoBlob(source){
+  let img=source;
+  if(source instanceof Blob){
+    img=await createImageBitmap(source).catch(()=>null);
+    if(!img){
+      img=new Image();
+      await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=URL.createObjectURL(source)});
+    }
+  }
+  const scale=Math.min(1,1024/Math.max(img.width,img.height));
+  const c=document.createElement("canvas");
+  c.width=Math.max(1,Math.round(img.width*scale));
+  c.height=Math.max(1,Math.round(img.height*scale));
+  c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+  const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",0.8));
+  if(!blob)throw new Error("photo encode failed");
+  return blob;
+}
+async function saveMemorialPhoto(stationKey,source,title){
+  if(!stationKey||!source)return;
+  try{
+    const blob=await downscalePhotoBlob(source);
+    const rec={id:Date.now()+"-"+Math.random().toString(36).slice(2,10),
+      stationKey:String(stationKey),title:title||"",date:new Date().toISOString(),blob};
+    const store=await photoObjectStore("readwrite");
+    await photoReq(store.put(rec));
+  }catch(e){
+    toast("記念写真を端末に保存できませんでした（シェアはできます）",null,null,6000,"photo:save-error");
+  }
+}
+async function listStationPhotos(stationKey){
+  const store=await photoObjectStore("readonly");
+  const rows=await photoReq(store.index("stationKey").getAll(String(stationKey)));
+  return (rows||[]).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+}
+async function latestStationPhotos(){
+  const store=await photoObjectStore("readonly");
+  const rows=await photoReq(store.getAll());
+  const map={};
+  for(const r of (rows||[]).sort((a,b)=>String(b.date).localeCompare(String(a.date)))){
+    if(!map[r.stationKey])map[r.stationKey]=r;
+  }
+  return map;
+}
+async function deleteStationPhoto(id){
+  const store=await photoObjectStore("readwrite");
+  await photoReq(store.delete(id));
+}
+function fmtPhotoDate(iso){
+  const d=new Date(iso);
+  return isNaN(d)?"":d.toLocaleDateString("ja-JP");
+}
+function showPhotoViewer(photo,afterDelete){
+  let ov=document.querySelector("#photo-viewer");
+  if(!ov){ov=document.createElement("div");ov.id="photo-viewer";
+    ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px";
+    document.body.appendChild(ov)}
+  const url=URL.createObjectURL(photo.blob);
+  ov.innerHTML="";
+  const img=document.createElement("img");
+  img.src=url;img.style.cssText="max-width:100%;max-height:68vh;border-radius:12px";
+  const cap=document.createElement("div");
+  cap.style.cssText="color:#fff;font-weight:700;text-align:center";
+  cap.textContent=(photo.title?photo.title+" ／ ":"")+fmtPhotoDate(photo.date);
+  const row=document.createElement("div");
+  row.style.cssText="display:flex;gap:10px;flex-wrap:wrap;justify-content:center";
+  const closeBtn=document.createElement("button");closeBtn.className="btn gray";closeBtn.textContent="× 閉じる";
+  const delBtn=document.createElement("button");delBtn.className="btn gray";delBtn.textContent="🗑 この写真を削除";
+  const close=()=>{ov.style.display="none";URL.revokeObjectURL(url)};
+  closeBtn.onclick=close;
+  delBtn.onclick=async()=>{
+    if(!confirm("この記念写真を削除しますか？"))return;
+    try{await deleteStationPhoto(photo.id)}catch(e){toast("写真を削除できませんでした",null,null,6000,"photo:delete-error");return}
+    close();
+    if(afterDelete)afterDelete();
+  };
+  row.appendChild(delBtn);row.appendChild(closeBtn);
+  ov.appendChild(img);ov.appendChild(cap);ov.appendChild(row);
+  ov.style.display="flex";
+}
+async function renderStationPhotos(el,stationKey){
+  if(!el)return;
+  el.className="station-photos";
+  el.innerHTML=`<b style="font-size:14px">📸 記念写真</b><div class="small">読み込み中…</div>`;
+  let photos=[];
+  try{photos=await listStationPhotos(stationKey)}catch(e){photos=[]}
+  if(!photos.length){
+    el.innerHTML=`<b style="font-size:14px">📸 記念写真</b><div class="small">この駅の記念写真はまだありません。登録範囲内で「📸 記念写真」から撮ると、ここに残ります。</div>`;
+    return;
+  }
+  el.innerHTML=`<b style="font-size:14px">📸 記念写真（${photos.length}枚）</b><div class="ph-grid"></div>`;
+  const grid=el.querySelector(".ph-grid");
+  for(const p of photos){
+    const fig=document.createElement("figure");
+    const img=document.createElement("img");
+    img.src=URL.createObjectURL(p.blob);img.alt=p.title||"記念写真";
+    img.onclick=()=>showPhotoViewer(p,()=>renderStationPhotos(el,stationKey));
+    const cap=document.createElement("figcaption");cap.textContent=fmtPhotoDate(p.date);
+    const del=document.createElement("button");del.className="btn gray ph-del";del.textContent="削除";
+    del.onclick=async()=>{
+      if(!confirm("この記念写真を削除しますか？"))return;
+      try{await deleteStationPhoto(p.id);renderStationPhotos(el,stationKey)}
+      catch(e){toast("写真を削除できませんでした",null,null,6000,"photo:delete-error")}
+    };
+    fig.appendChild(img);fig.appendChild(cap);fig.appendChild(del);
+    grid.appendChild(fig);
+  }
+}
+function attachBookPhotoThumbs(keyFn){
+  const rows=document.querySelectorAll("#blist .station");
+  if(!rows.length)return;
+  latestStationPhotos().then(map=>{
+    rows.forEach(row=>{
+      if(!row.isConnected||row.querySelector(".book-photo-thumb"))return;
+      const key=keyFn?keyFn(row.dataset.id):String(row.dataset.id);
+      const p=map[key];
+      if(!p)return;
+      const img=document.createElement("img");
+      img.className="book-photo-thumb";img.alt="記念写真";
+      img.src=URL.createObjectURL(p.blob);
+      img.title=fmtPhotoDate(p.date);
+      img.onclick=e=>{e.stopPropagation();showPhotoViewer(p,()=>{img.remove()})};
+      row.appendChild(img);
+    });
+  }).catch(()=>{});
+}
+
 // --- 検索履歴・近い順候補・検索バー✕ ---
 let searchHistory=[];
 try{searchHistory=JSON.parse(localStorage.getItem(CF.histKey)||"[]")}catch(e){searchHistory=[]}
