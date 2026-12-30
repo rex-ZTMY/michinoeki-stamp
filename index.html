@@ -65,6 +65,28 @@ label.radio{display:inline-flex;gap:6px;align-items:center;margin-right:16px;fon
 .small{font-size:13px;color:#5f6368;line-height:1.7}
 .dot{width:18px;height:18px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.4)}
 @media(min-width:700px){#checkbtn{right:auto;width:340px}}
+
+#search{padding-right:38px}
+#searchclear{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:28px;height:28px;border:none;border-radius:50%;background:#f1f3f4;color:#5f6368;font-size:15px;cursor:pointer;display:none;z-index:2}
+#suggest .histrow{display:flex;align-items:center;gap:8px}
+#suggest .histname{flex:1}
+#suggest .histdel{border:none;background:#f1f3f4;border-radius:50%;width:28px;height:28px;cursor:pointer;color:#5f6368;flex:none}
+#compassbtn{position:absolute;right:12px;bottom:132px;width:48px;height:48px;border-radius:50%;border:none;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;z-index:4;color:#333;font-size:11px;font-weight:800;line-height:1.1}
+#compassbtn .arrow{display:block;font-size:16px;color:#e53935;transition:transform .3s}
+#compassbtn.heading{background:#1a73e8;color:#fff}
+#compassbtn.heading .arrow{color:#fff}
+#locbtn.tracking{background:#1a73e8;color:#fff}
+#checkbtn,#locbtn{bottom:72px}
+#routeinfo{position:absolute;left:8px;right:8px;top:56px;background:rgba(255,255,255,.96);border-radius:14px;box-shadow:0 2px 10px rgba(0,0,0,.22);padding:10px 12px;z-index:5;display:none;max-height:46%;overflow:auto}
+#routeinfo .close{position:absolute;right:8px;top:8px;border:none;background:none;font-size:20px;cursor:pointer;color:#666}
+#routeinfo .minbtn{position:absolute;right:40px;top:6px;border:none;background:none;font-size:20px;cursor:pointer;color:#666;padding:2px 8px}
+#routeinfo.minimized{max-height:none;padding:10px 16px}
+#routeinfo.minimized .route-body{display:none}
+#navbanner{position:absolute;left:8px;right:8px;top:56px;background:rgba(26,115,232,.94);color:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.25);padding:7px 10px;z-index:6;display:none}
+#navbanner .small{color:#dbeafe;font-size:11px;line-height:1.35}
+#navbanner .btn{padding:6px 10px;font-size:13px;margin:0}
+.routesteps{margin:6px 0;padding-left:22px;font-size:14px;line-height:1.7}
+.btn.orange{background:#f57c00}
 </style>
 </head>
 <body>
@@ -73,6 +95,7 @@ label.radio{display:inline-flex;gap:6px;align-items:center;margin-right:16px;fon
   <div><h1>道の駅スタンプラリー</h1><div id="progress">読み込み中…</div></div>
   <div id="searchwrap">
     <input id="search" type="search" placeholder="駅名・都道府県で検索" autocomplete="off">
+    <button id="searchclear" aria-label="検索文字を消す">✕</button>
     <div id="suggest"></div>
   </div>
 </header>
@@ -82,7 +105,10 @@ label.radio{display:inline-flex;gap:6px;align-items:center;margin-right:16px;fon
     <div id="mapfallback"><div>地図を読み込めませんでした。<br>通信環境をご確認ください。スタンプ帳の閲覧は使えます。</div></div>
     <div id="statuschip">現在地を取得中…</div>
     <button id="checkbtn">現在地で判定する</button>
-    <button id="locbtn" title="現在地へ戻る">◎</button>
+    <button id="locbtn" title="現在地を追跡する">◎</button>
+    <button id="compassbtn" title="地図の向き：ノースアップ（上が北）。タップでヘディングアップに切り替え"><span class="arrow" id="compassarrow">↑</span>N</button>
+    <div id="routeinfo"></div>
+    <div id="navbanner"></div>
   </section>
   <section id="view-book" class="view"><div class="scroll" id="book"></div></section>
   <section id="view-settings" class="view"><div class="scroll" id="settings"></div></section>
@@ -564,6 +590,477 @@ async function boot(){
   $("#checkbtn").textContent=`現在地で判定する（半径${settings.radius}m）`;
   startWatch();
 }
+
+// ===== えきたま共通機能（経路案内・追跡/向き・検索履歴・Wikipedia・ホーム画面説明・記念画像共有）=====
+const CF={app:"道の駅スタンプラリー",url:"https://rex-ztmy.github.io/michinoeki-stamp/",emoji:"🟠",histKey:"michinoeki.searchHistory.v1"};
+const cfEsc=t=>String(t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const cfStationName=s=>"道の駅 "+s.name;
+const cfWikiTitle=s=>"道の駅"+s.name;
+settings.headingUp=!!settings.headingUp;
+settings.avoidTollHighway=!!settings.avoidTollHighway;
+function fmtNavDist(m){
+  if(m<100)return Math.max(10,Math.round(m/10)*10)+"m";
+  if(m<1000){const r=Math.round(m/100)*100;return r>=1000?"1.0km":r+"m"}
+  if(m<4000)return (Math.round(m/100)/10).toFixed(1)+"km";
+  return Math.round(m/1000)+"km";
+}
+// --- 現在地追跡・ヘディングアップ ---
+let tracking=false,lastHeading=null,lastHeadingPos=null,lastHeadingAt=0;
+function freshHeading(){return (lastHeading!=null&&Date.now()-lastHeadingAt<30000)?Math.round(lastHeading):null}
+function updateLocButton(){const b=$("#locbtn");if(!b)return;b.classList.toggle("tracking",tracking);b.title=tracking?"現在地を追跡中（地図をドラッグすると解除）":"現在地を追跡する";b.textContent=tracking?"◉":"◎"}
+function updateCompassButton(){const b=$("#compassbtn");if(!b)return;b.classList.toggle("heading",settings.headingUp);b.title=settings.headingUp?"地図の向き：ヘディングアップ（進行方向が上）。タップでノースアップに切り替え":"地図の向き：ノースアップ（上が北）。タップでヘディングアップに切り替え"}
+function applyMapBearing(){if(!map)return;map.easeTo({bearing:(tracking&&settings.headingUp&&lastHeading!=null)?lastHeading:0,duration:600})}
+function stopTracking(keepBearing){if(tracking){tracking=false;updateLocButton()}if(!keepBearing&&map&&map.getBearing()!==0)map.easeTo({bearing:0,duration:600})}
+function bearingBetween(a,b){const t=x=>x*Math.PI/180;const y=Math.sin(t(b.lng-a.lng))*Math.cos(t(b.lat));const x=Math.cos(t(a.lat))*Math.sin(t(b.lat))-Math.sin(t(a.lat))*Math.cos(t(b.lat))*Math.cos(t(b.lng-a.lng));return (Math.atan2(y,x)*180/Math.PI+360)%360}
+const _cfOnPos=onPos;
+onPos=function(p,manual){
+  _cfOnPos(p,manual);
+  if(!pos)return;
+  if(p&&p.coords){
+    if(p.coords.heading!=null&&!Number.isNaN(p.coords.heading)&&(p.coords.speed==null||p.coords.speed>0.5)){lastHeading=p.coords.heading;lastHeadingPos={...pos};lastHeadingAt=Date.now()}
+    else if(lastHeadingPos&&haversine(lastHeadingPos.lat,lastHeadingPos.lng,pos.lat,pos.lng)>=15){lastHeading=bearingBetween(lastHeadingPos,pos);lastHeadingPos={...pos};lastHeadingAt=Date.now()}
+    else if(!lastHeadingPos)lastHeadingPos={...pos};
+  }
+  if(tracking&&map){centeredOnce=true;map.easeTo({center:[pos.lng,pos.lat],bearing:(settings.headingUp&&lastHeading!=null)?lastHeading:0,duration:600})}
+  if(navActive)updateNav();
+};
+$("#locbtn").onclick=()=>{
+  tracking=true;userMoved=false;updateLocButton();
+  if(pos&&map)map.flyTo({center:[pos.lng,pos.lat],zoom:14,bearing:(settings.headingUp&&lastHeading!=null)?lastHeading:0});
+  else{startWatch();toast("現在地を取得しています…",null,null,6000,"loc:acquiring")}
+  toast("◎ 現在地の追跡を開始しました。地図をドラッグすると解除されます",null,null,5000,"loc:tracking");
+};
+$("#compassbtn").onclick=()=>{
+  settings.headingUp=!settings.headingUp;saveSettings();updateCompassButton();
+  if(settings.headingUp){if(!tracking)$("#locbtn").click();else applyMapBearing();toast("🧭 ヘディングアップ：進行方向が画面上方になります（移動中に向きが更新されます）",null,null,6000,"loc:heading")}
+  else{applyMapBearing();toast("🧭 ノースアップ：上方向を北に固定しました",null,null,6000,"loc:north")}
+};
+updateCompassButton();updateLocButton();
+(function cfAttachMap(){
+  if(map){map.on("dragstart",e=>{if(e.originalEvent)stopTracking(true)});map.on("rotate",()=>{const a=$("#compassarrow");if(a)a.style.transform=`rotate(${-map.getBearing()}deg)`});return}
+  setTimeout(cfAttachMap,300);
+})();
+// --- 経路案内・アプリ内ナビ ---
+let currentRoute=null,routeMinimized=false;
+let wakeLock=null;
+async function acquireWakeLock(){if(!("wakeLock" in navigator)||wakeLock)return !!wakeLock;try{wakeLock=await navigator.wakeLock.request("screen");wakeLock.addEventListener("release",()=>{wakeLock=null});return true}catch(e){wakeLock=null;return false}}
+function releaseWakeLock(){if(wakeLock){const w=wakeLock;wakeLock=null;w.release().catch(()=>{})}}
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&currentRoute)acquireWakeLock()});
+function ensureRouteLayer(){
+  if(!map||!mapReady)return false;
+  if(!map.getSource("route")){
+    map.addSource("route",{type:"geojson",data:{type:"FeatureCollection",features:[]}});
+    map.addLayer({id:"route-line",type:"line",source:"route",layout:{"line-cap":"round","line-join":"round"},paint:{"line-color":"#1a73e8","line-width":6,"line-opacity":0.85}});
+  }
+  return true;
+}
+function clearRoute(){
+  if(navActive)stopNav(true);
+  currentRoute=null;releaseWakeLock();
+  if(map&&mapReady&&map.getSource("route"))map.getSource("route").setData({type:"FeatureCollection",features:[]});
+  const el=$("#routeinfo");if(el)el.style.display="none";
+}
+function fmtDuration(sec){const min=Math.round(sec/60);if(min<60)return `約${min}分`;return `約${Math.floor(min/60)}時間${min%60?min%60+"分":""}`}
+function stepText(step){
+  const man=step.maneuver||{},name=step.name?`「${step.name}」`:"";
+  const turn={"left":"左折","right":"右折","slight left":"やや左へ","slight right":"やや右へ","sharp left":"大きく左折","sharp right":"大きく右折","straight":"直進","uturn":"Uターン"}[man.modifier||""]||"";
+  let base;
+  if(man.type==="depart")base=`出発${name?"して"+name+"へ":""}`;
+  else if(man.type==="arrive")base="目的地に到着";
+  else if(man.type==="roundabout"||man.type==="rotary")base="ロータリーを進む";
+  else if(man.type==="merge")base=`合流${name?"して"+name+"へ":""}`;
+  else if(man.type==="fork")base=`分岐を${turn||"進む"}${name?"（"+name+"）":""}`;
+  else if(man.type==="end of road")base=`突き当たりを${turn||"進む"}${name?"（"+name+"）":""}`;
+  else base=`${turn||"進む"}${name?"（"+name+"）":""}`;
+  return step.distance>=20?`${base} ・ ${fmtDist(step.distance)}`:base;
+}
+function decodePolyline6(str){
+  const coords=[];let lat=0,lng=0,i=0;
+  while(i<str.length){
+    for(const isLng of [false,true]){
+      let shift=0,result=0,b;
+      do{b=str.charCodeAt(i++)-63;result|=(b&0x1f)<<shift;shift+=5}while(b>=0x20);
+      const d=(result&1)?~(result>>1):(result>>1);
+      if(isLng)lng+=d;else lat+=d;
+    }
+    coords.push([lng/1e6,lat/1e6]);
+  }
+  return coords;
+}
+function routeCandidateScore(c,candidates,profile,avoid){
+  const minDist=Math.min(...candidates.map(x=>x.route.distance));
+  let score=c.route.duration;
+  score+=c.turns*(profile==="car"?6:3);
+  score+=Math.max(0,c.route.distance-minDist*1.15)/1000*(profile==="car"?45:120);
+  if(profile==="car")score+=(c.unnamedDist/1000)*20;
+  if(profile==="car"&&!avoid)score-=Math.min(c.highwayDist/1000,30)*4;
+  if(avoid&&(c.hasToll||c.hasHighway))score+=3600;
+  return score;
+}
+function pickBestCandidate(candidates,profile,avoid){
+  let best=null,bestScore=Infinity;
+  for(const c of candidates){const sc=routeCandidateScore(c,candidates,profile,avoid);if(sc<bestScore){bestScore=sc;best=c}}
+  return best;
+}
+function osrmCandidate(route){
+  const steps=(route.legs&&route.legs[0]&&route.legs[0].steps)||[];
+  let turns=0,unnamedDist=0,highwayDist=0;
+  for(const st of steps){
+    const type=st.maneuver&&st.maneuver.type;
+    if(["turn","roundabout","rotary","fork","merge","on ramp","off ramp","end of road"].includes(type))turns++;
+    if(!st.name&&type!=="depart"&&type!=="arrive")unnamedDist+=st.distance||0;
+    if(/^E\d/.test(st.ref||"")||/自動車道|高速/.test(st.name||""))highwayDist+=st.distance||0;
+  }
+  return {route:{distance:route.distance,duration:route.duration},coords:route.geometry.coordinates,steps,turns,unnamedDist,highwayDist,hasToll:false,hasHighway:highwayDist>0};
+}
+async function fetchOsrmRoute(profile,s){
+  const heading=freshHeading();
+  const base=`https://routing.openstreetmap.de/routed-${profile}/route/v1/driving/${pos.lng},${pos.lat};${s.longitude},${s.latitude}?overview=full&geometries=geojson&steps=true&alternatives=3`;
+  const urls=[base+(heading!=null?`&bearings=${heading},60;`:"")+"&radiuses=300;500",base];
+  for(const url of urls){
+    const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),20000);let data=null;
+    try{const res=await fetch(url,{signal:ctrl.signal});data=await res.json()}catch(e){data=null}
+    clearTimeout(timer);
+    if(data&&data.code==="Ok"&&data.routes&&data.routes.length){
+      const candidates=data.routes.map(osrmCandidate);
+      return {...pickBestCandidate(candidates,profile,false),candidateCount:candidates.length,headingUsed:heading!=null&&url===urls[0]};
+    }
+  }
+  return null;
+}
+async function fetchAvoidTollRoute(s){
+  const heading=freshHeading();
+  const first={lat:pos.lat,lon:pos.lng};
+  if(heading!=null)first.heading=heading;
+  const req={locations:[first,{lat:s.latitude,lon:s.longitude}],costing:"auto",costing_options:{auto:{use_highways:0,use_tolls:0}},directions_options:{units:"kilometers",language:"ja-JP"},alternates:2};
+  const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),20000);let data=null;
+  try{const res=await fetch("https://valhalla1.openstreetmap.de/route?json="+encodeURIComponent(JSON.stringify(req)),{signal:ctrl.signal});data=await res.json()}catch(e){data=null}
+  clearTimeout(timer);
+  if(!data||!data.trip)return null;
+  const modifier={9:"slight right",10:"right",11:"sharp right",12:"uturn",13:"uturn",14:"sharp left",15:"left",16:"slight left",18:"slight right",19:"slight left",20:"slight right",21:"slight left",23:"slight right",24:"slight left"};
+  const toCandidate=trip=>{
+    const leg=trip&&trip.legs&&trip.legs[0];
+    if(!leg||!leg.shape)return null;
+    const coords=decodePolyline6(leg.shape);
+    if(coords.length<2)return null;
+    let turns=0,unnamedDist=0,highwayDist=0;
+    const steps=(leg.maneuvers||[]).map(man=>{
+      if(man.type>=9&&man.type<=27)turns++;
+      if(!(man.street_names&&man.street_names[0]))unnamedDist+=(man.length||0)*1000;
+      if(man.highway)highwayDist+=(man.length||0)*1000;
+      return {distance:(man.length||0)*1000,name:(man.street_names&&man.street_names[0])||"",maneuver:{type:man.type<=3?"depart":man.type<=6?"arrive":man.type===26?"roundabout":man.type===25?"merge":"turn",modifier:modifier[man.type]||"straight",location:coords[Math.min(man.begin_shape_index||0,coords.length-1)]}};
+    });
+    const summary=leg.summary||{};
+    return {route:{distance:(summary.length||0)*1000,duration:summary.time||0},coords,steps,turns,unnamedDist,highwayDist,hasToll:!!summary.has_toll,hasHighway:!!summary.has_highway};
+  };
+  const candidates=[data.trip,...(data.alternates||[]).map(a=>a.trip)].map(toCandidate).filter(Boolean);
+  if(!candidates.length)return null;
+  return {...pickBestCandidate(candidates,"car",true),candidateCount:candidates.length,headingUsed:heading!=null};
+}
+async function showRoute(s,profile,keepNav){
+  if(!pos){startWatch();toast("現在地が取得できていません。位置情報を許可してください",null,null,6000,"route:nopos");return}
+  const avoid=profile==="car"&&settings.avoidTollHighway;
+  const label=profile==="car"?"🚗 車":"🚶 歩行";
+  toast(`${label}${avoid?"（有料・高速を使わない）":""}の経路を検索しています…`,null,null,6000,"route:loading");
+  let route,coords,stepsRaw,avoidNote="",routeNote="";
+  if(avoid){
+    const r=await fetchAvoidTollRoute(s);
+    if(!r){toast("有料・高速を使わない経路を取得できませんでした。通信環境をご確認ください",null,null,8000,"route:error");return}
+    route=r.route;coords=r.coords;stepsRaw=r.steps;
+    if(r.hasToll||r.hasHighway)avoidNote="※この経路は一部区間で有料・高速道路を通ります（回避できる道がありませんでした）";
+    if(r.candidateCount>1)routeNote=`代替ルート${r.candidateCount}件を比較して、回り道の少ない経路を選びました`;
+  }else{
+    const r=await fetchOsrmRoute(profile,s);
+    if(!r){toast("経路を取得できませんでした。通信環境をご確認ください",null,null,8000,"route:error");return}
+    route=r.route;coords=r.coords;stepsRaw=r.steps;
+    if(r.candidateCount>1)routeNote=`代替ルート${r.candidateCount}件を比較して、回り道の少ない経路を選びました`;
+    else if(r.headingUsed)routeNote="進行方向を考慮して経路を検索しました";
+  }
+  const cum=[0];
+  for(let i=1;i<coords.length;i++)cum.push(cum[i-1]+haversine(coords[i-1][1],coords[i-1][0],coords[i][1],coords[i][0]));
+  currentRoute={station:s,profile,route,coords,cum,totalLen:cum[cum.length-1],steps:stepsRaw};
+  if(keepNav){navStepIdx=1;navSpoken={}}else if(navActive)stopNav(true);
+  const wakeOk=await acquireWakeLock();
+  if(!keepNav)stopTracking();
+  switchView("map");
+  $("#sheet").style.display="none";
+  if(ensureRouteLayer()){
+    map.getSource("route").setData({type:"Feature",geometry:{type:"LineString",coordinates:coords},properties:{}});
+    if(!keepNav){
+      const bounds=coords.reduce((b,c)=>b.extend(c),new maplibregl.LngLatBounds(coords[0],coords[0]));
+      map.fitBounds(bounds,{padding:{top:90,bottom:190,left:50,right:50},bearing:0,duration:1000});
+    }
+  }
+  const steps=stepsRaw.filter(st=>st.maneuver&&st.maneuver.type!=="arrive").slice(0,10).map(st=>`<li>${cfEsc(stepText(st))}</li>`).join("");
+  const gurl=`https://www.google.com/maps/dir/?api=1&origin=${pos.lat},${pos.lng}&destination=${s.latitude},${s.longitude}&travelmode=${profile==="car"?"driving":"walking"}${avoid?"&avoid=tolls%7Chighways":""}`;
+  const el=$("#routeinfo");
+  el.innerHTML=`
+    <button class="minbtn" id="route-min" title="${routeMinimized?"大きくする":"小さくする"}">${routeMinimized?"⌄":"⌃"}</button>
+    <button class="close" id="route-close">×</button>
+    <b>${label}で「${cfEsc(cfStationName(s))}」へ</b>
+    <div class="small">距離 ${fmtDist(route.distance)} ／ 所要時間 ${fmtDuration(route.duration)}（目安）${profile==="car"?` ／ 有料・高速：${avoid?"使わない":"使う"}`:""}</div>
+    <div class="route-body">
+    <div class="small">${wakeOk?"🔆 案内中は画面が自動で消えません":"※このブラウザでは画面の自動消灯を止められません"}</div>
+    ${avoidNote?`<div class="small">${cfEsc(avoidNote)}</div>`:""}
+    ${routeNote?`<div class="small">${cfEsc(routeNote)}</div>`:""}
+    <div style="margin:8px 0">
+      <button class="btn ${profile==="car"?"blue":"gray"}" id="route-car">🚗 車</button>
+      <button class="btn ${profile==="foot"?"blue":"gray"}" id="route-foot">🚶 歩行</button>
+      ${profile==="car"?`<button class="btn ${avoid?"blue":"gray"}" id="route-avoid">有料・高速：${avoid?"使わない":"使う"}</button>`:""}
+      <button class="btn" id="route-nav" style="background:#2e7d32">▶ ナビ開始</button>
+      <a class="btn orange" target="_blank" rel="noopener" href="${gurl}">Googleマップで案内</a>
+    </div>
+    ${steps?`<ol class="routesteps">${steps}</ol>`:""}
+    </div>`;
+  el.classList.toggle("minimized",routeMinimized);
+  el.style.display="block";
+  $("#route-close").onclick=clearRoute;
+  $("#route-min").onclick=()=>{routeMinimized=!routeMinimized;el.classList.toggle("minimized",routeMinimized);const b=$("#route-min");b.textContent=routeMinimized?"⌄":"⌃";b.title=routeMinimized?"大きくする":"小さくする"};
+  $("#route-nav").onclick=startNav;
+  $("#route-car").onclick=()=>showRoute(s,"car");
+  $("#route-foot").onclick=()=>showRoute(s,"foot");
+  const avoidBtn=$("#route-avoid");
+  if(avoidBtn)avoidBtn.onclick=()=>{settings.avoidTollHighway=!settings.avoidTollHighway;saveSettings();showRoute(s,"car")};
+  removeToast(activeToasts.get("route:loading"));
+}
+let navActive=false,navVoice=true,navStepIdx=1,navSpoken={},lastRerouteAt=0,rerouting=false;
+function maneuverArrow(step){
+  const man=step.maneuver||{};
+  if(man.type==="arrive")return "🏁";
+  if(man.type==="roundabout"||man.type==="rotary")return "🔄";
+  return {"left":"⬅️","right":"➡️","slight left":"↖️","slight right":"↗️","sharp left":"↩️","sharp right":"↪️","straight":"⬆️","uturn":"🔙"}[man.modifier||""]||"⬆️";
+}
+function maneuverText(step){
+  const man=step.maneuver||{},name=step.name?`「${step.name}」`:"";
+  const turn={"left":"左折","right":"右折","slight left":"やや左へ","slight right":"やや右へ","sharp left":"大きく左折","sharp right":"大きく右折","straight":"直進","uturn":"Uターン"}[man.modifier||""]||"";
+  if(man.type==="arrive")return "目的地に到着";
+  if(man.type==="roundabout"||man.type==="rotary")return "ロータリーを進む";
+  if(man.type==="merge")return `合流${name?"して"+name+"へ":""}`;
+  if(man.type==="fork")return `分岐を${turn||"進む"}${name?"（"+name+"）":""}`;
+  if(man.type==="end of road")return `突き当たりを${turn||"進む"}${name?"（"+name+"）":""}`;
+  return `${turn||"進む"}${name?"（"+name+"）":""}`;
+}
+function speakNav(text){
+  if(!navVoice||!("speechSynthesis" in window))return;
+  try{const u=new SpeechSynthesisUtterance(text);u.lang="ja-JP";u.rate=1.05;speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}
+}
+function distToSegmentM(p,a,b){
+  const kx=111320*Math.cos(p.lat*Math.PI/180),ky=110540;
+  const ax=(a[0]-p.lng)*kx,ay=(a[1]-p.lat)*ky,bx=(b[0]-p.lng)*kx,by=(b[1]-p.lat)*ky;
+  const dx=bx-ax,dy=by-ay,len2=dx*dx+dy*dy;
+  const t=len2?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/len2)):0;
+  return {dist:Math.hypot(ax+dx*t,ay+dy*t),t};
+}
+function routeProgress(){
+  const coords=currentRoute.coords,cum=currentRoute.cum;
+  let best={dist:1e18,along:0};
+  for(let i=0;i<coords.length-1;i++){
+    const r=distToSegmentM(pos,coords[i],coords[i+1]);
+    if(r.dist<best.dist)best={dist:r.dist,along:cum[i]+(cum[i+1]-cum[i])*r.t};
+  }
+  return best;
+}
+function renderNavBanner(main,sub){
+  const el=$("#navbanner");if(!el)return;
+  el.innerHTML=`<div style="display:flex;align-items:center;gap:8px">
+      <div style="font-size:26px;line-height:1">${main.arrow}</div>
+      <div style="flex:1;min-width:0"><div style="font-size:15px;font-weight:800;line-height:1.3">${cfEsc(main.text)}</div><div class="small">${cfEsc(sub)}</div></div>
+      <button class="btn gray" id="nav-voice" title="音声案内">${navVoice?"🔊":"🔇"}</button>
+      <button class="btn" id="nav-stop" style="background:#e53935">終了</button></div>`;
+  el.style.display="block";
+  $("#nav-stop").onclick=()=>stopNav();
+  $("#nav-voice").onclick=()=>{navVoice=!navVoice;if(!navVoice&&"speechSynthesis" in window)speechSynthesis.cancel();updateNav(true)};
+}
+function startNav(){
+  if(!currentRoute)return;
+  navActive=true;navStepIdx=1;navSpoken={};routeMinimized=true;
+  const ri=$("#routeinfo");if(ri){ri.classList.add("minimized");ri.style.display="none"}
+  tracking=true;userMoved=false;updateLocButton();acquireWakeLock();
+  if(pos&&map)map.flyTo({center:[pos.lng,pos.lat],zoom:16,bearing:(settings.headingUp&&lastHeading!=null)?lastHeading:0});
+  toast("🧭 ナビを開始しました。現在地に追従します",null,null,6000,"nav:start");
+  speakNav("ナビを開始します");
+  updateNav(true);
+}
+function stopNav(silent){
+  navActive=false;
+  const el=$("#navbanner");if(el)el.style.display="none";
+  const ri=$("#routeinfo");if(ri&&currentRoute)ri.style.display="block";
+  if("speechSynthesis" in window)try{speechSynthesis.cancel()}catch(e){}
+  if(!silent)toast("🧭 ナビを終了しました",null,null,5000,"nav:stop");
+}
+async function updateNav(force){
+  if(!navActive||!currentRoute||!pos)return;
+  const s=currentRoute.station,profile=currentRoute.profile;
+  const destDist=haversine(pos.lat,pos.lng,s.latitude,s.longitude);
+  if(destDist<=(profile==="car"?70:45)){
+    stopNav(true);
+    toast(`🏁 「${cfStationName(s)}」に到着しました`,null,null,10000,"nav:arrive");
+    speakNav("目的地に到着しました");
+    if(navigator.vibrate)try{navigator.vibrate([300,100,300])}catch(e){}
+    return;
+  }
+  const prog=routeProgress();
+  if(prog.dist>(profile==="car"?70:45)&&Date.now()-lastRerouteAt>20000&&!rerouting){
+    lastRerouteAt=Date.now();rerouting=true;
+    toast("🧭 経路から外れたため、再検索しています…",null,null,6000,"nav:reroute");
+    await showRoute(s,profile,true);
+    rerouting=false;
+    return;
+  }
+  const steps=currentRoute.steps;
+  while(navStepIdx<steps.length-1){
+    const loc=steps[navStepIdx].maneuver&&steps[navStepIdx].maneuver.location;
+    if(!loc)break;
+    if(haversine(pos.lat,pos.lng,loc[1],loc[0])<30)navStepIdx++;else break;
+  }
+  const remaining=Math.max(0,currentRoute.totalLen-prog.along);
+  const remainSec=currentRoute.route.duration*(currentRoute.totalLen?remaining/currentRoute.totalLen:0);
+  const step=steps[Math.min(navStepIdx,steps.length-1)];
+  const loc=step&&step.maneuver&&step.maneuver.location;
+  const toTurn=loc?haversine(pos.lat,pos.lng,loc[1],loc[0]):remaining;
+  const isArrive=!step||step.maneuver.type==="arrive";
+  renderNavBanner({arrow:isArrive?"🏁":maneuverArrow(step),text:isArrive?`あと${fmtNavDist(destDist)}で到着`:`あと${fmtNavDist(toTurn)}で${maneuverText(step)}`},
+    `${profile==="car"?"🚗 車":"🚶 歩行"} ／ 残り ${fmtDist(remaining)} ／ ${fmtDuration(remainSec)} ／ 目的地まで ${fmtDist(destDist)}`);
+  for(const th of [300,100,35]){
+    const key=navStepIdx+":"+th;
+    if(toTurn<=th&&!navSpoken[key]){
+      navSpoken[key]=true;
+      if(th===35)speakNav(isArrive?"まもなく到着します":`まもなく、${maneuverText(step)}です`);
+      else speakNav(`${th}メートル先、${isArrive?"目的地です":maneuverText(step)+"です"}`);
+      break;
+    }
+  }
+}
+// --- 駅詳細：Wikipediaリンク＋経路案内ボタン ---
+const _cfShowDetail=showDetail;
+showDetail=function(s){
+  _cfShowDetail(s);
+  const sheet=$("#sheet");
+  const div=document.createElement("div");
+  div.innerHTML=`<div class="small" style="margin-top:8px"><a target="_blank" rel="noopener" href="https://ja.wikipedia.org/wiki/${encodeURIComponent(cfWikiTitle(s))}" style="font-size:12px">Wikipedia</a></div>
+    <div style="margin:10px 0 4px"><b style="font-size:14px">経路案内</b><br>
+    <button class="btn blue" id="sheet-route-car">🚗 車で案内</button>
+    <button class="btn blue" id="sheet-route-foot">🚶 歩いて案内</button>
+    <button class="btn ${settings.avoidTollHighway?"blue":"gray"}" id="sheet-avoid-toggle">🚗 有料・高速：${settings.avoidTollHighway?"使わない":"使う"}</button></div>`;
+  sheet.appendChild(div);
+  $("#sheet-route-car").onclick=()=>showRoute(s,"car");
+  $("#sheet-route-foot").onclick=()=>showRoute(s,"foot");
+  $("#sheet-avoid-toggle").onclick=e=>{
+    settings.avoidTollHighway=!settings.avoidTollHighway;saveSettings();
+    e.target.textContent=`🚗 有料・高速：${settings.avoidTollHighway?"使わない":"使う"}`;
+    e.target.className=`btn ${settings.avoidTollHighway?"blue":"gray"}`;
+  };
+};
+// --- 記念画像共有（登録直後ポップから） ---
+async function shareMemorial(s){
+  try{
+    const c=document.createElement("canvas");c.width=1200;c.height=675;
+    const x=c.getContext("2d");
+    const g=x.createLinearGradient(0,0,0,675);g.addColorStop(0,"#e3f2fd");g.addColorStop(1,"#e8f5e9");x.fillStyle=g;x.fillRect(0,0,1200,675);
+    x.fillStyle="#263238";x.textAlign="center";
+    x.font="bold 64px sans-serif";x.fillText(CF.emoji+" "+CF.app,600,180);
+    x.font="bold 72px sans-serif";x.fillText(cfStationName(s),600,360);
+    x.font="40px sans-serif";x.fillText(s.prefecture,600,440);
+    x.font="36px sans-serif";x.fillText(new Date().toLocaleDateString("ja-JP"),600,580);
+    const blob=await new Promise(r=>c.toBlob(r,"image/png"));
+    const text=`${cfStationName(s)}でスタンプを押しました${CF.emoji} #スタンプラリー`;
+    const imgUrl=URL.createObjectURL(blob);
+    let ov=document.querySelector("#share-overlay");
+    if(!ov){ov=document.createElement("div");ov.id="share-overlay";ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px";document.body.appendChild(ov)}
+    ov.innerHTML=`<img src="${imgUrl}" style="max-width:100%;max-height:60vh;border-radius:12px">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
+        <button class="btn blue" id="share-x">シェア</button>
+        <button class="btn gray" id="share-close">×</button>
+      </div>`;
+    ov.style.display="flex";
+    ov.querySelector("#share-close").onclick=()=>{ov.style.display="none"};
+    ov.querySelector("#share-x").onclick=async()=>{
+      const file=new File([blob],"stamp.png",{type:"image/png"});
+      if(navigator.canShare&&navigator.canShare({files:[file]})){
+        try{await navigator.share({files:[file],text:text+" "+CF.url});return}catch(e){if(e&&e.name==="AbortError")return}
+      }
+      try{await navigator.share({text:text+" "+CF.url})}catch(e){}
+    };
+  }catch(e){toast("記念画像を作れませんでした",null,null,6000,"share:error")}
+}
+const _cfRegister=register;
+register=function(s,method,silent,auto){
+  const ok=_cfRegister(s,method,silent,auto);
+  if(ok&&!silent)setTimeout(()=>toast("📸 記念画像を共有できます","共有する",()=>shareMemorial(s),10000,`share:${s.id}:${Date.now()}`),300);
+  return ok;
+};
+// --- 検索履歴・近い順候補・検索バー✕ ---
+let searchHistory=[];
+try{searchHistory=JSON.parse(localStorage.getItem(CF.histKey)||"[]")}catch(e){searchHistory=[]}
+if(!Array.isArray(searchHistory))searchHistory=[];
+function saveSearchHistory(){try{localStorage.setItem(CF.histKey,JSON.stringify(searchHistory))}catch(e){}}
+function addSearchHistory(s){searchHistory=searchHistory.filter(id=>id!==s.id);searchHistory.unshift(s.id);searchHistory=searchHistory.slice(0,10);saveSearchHistory()}
+const searchClearEl=$("#searchclear");
+function updateSearchClear(){if(searchClearEl)searchClearEl.style.display=searchEl.value?"block":"none"}
+if(searchClearEl)searchClearEl.onclick=()=>{searchEl.value="";updateSearchClear();searchEl.focus();renderSuggestCf()};
+function cfMatches(s,q){return s.name.includes(q)||s.prefecture.includes(q)}
+function cfSuggestSub(s,q){return s.prefecture}
+function renderSuggestCf(){
+  updateSearchClear();
+  const q=searchEl.value.trim();
+  let hits=[];
+  if(q){
+    hits=stations.filter(s=>cfMatches(s,q)).map(s=>({s,d:pos?haversine(pos.lat,pos.lng,s.latitude,s.longitude):null}));
+    if(pos)hits.sort((a,b)=>a.d-b.d);
+    hits=hits.slice(0,20);
+  }else if(pos){
+    hits=stations.map(s=>({s,d:haversine(pos.lat,pos.lng,s.latitude,s.longitude)})).sort((a,b)=>a.d-b.d).slice(0,20);
+  }
+  const hist=searchHistory.filter(id=>byId.has(id)).slice(0,2).map(id=>({s:byId.get(id),hist:true,d:pos?haversine(pos.lat,pos.lng,byId.get(id).latitude,byId.get(id).longitude):null}));
+  const histIds=new Set(hist.map(x=>x.s.id));
+  hits=hits.filter(x=>!histIds.has(x.s.id));
+  const all=[...hist,...hits];
+  if(!all.length){
+    suggestEl.innerHTML=q?"<div>該当なし</div>":"<div>現在地を取得すると、近い駅が表示されます</div>";
+    suggestEl.style.display="block";
+    return;
+  }
+  suggestEl.innerHTML=all.map(({s,d,hist:isHist})=>{
+    const label=`${visits[s.id]?CF.emoji:"⚪"} ${cfEsc(cfStationName(s))}<small>${isHist?"🕐 検索履歴・":""}${cfEsc(cfSuggestSub(s,q))}${d!=null?"・"+fmtDist(d):""}</small>`;
+    return isHist
+      ?`<div class="histrow" data-id="${s.id}"><span class="histname">${label}</span><button class="histdel" data-del="${s.id}" aria-label="候補から消す">✕</button></div>`
+      :`<div data-id="${s.id}">${label}</div>`;
+  }).join("");
+  suggestEl.style.display="block";
+  suggestEl.querySelectorAll(".histdel").forEach(b=>b.onclick=e=>{
+    e.stopPropagation();
+    searchHistory=searchHistory.filter(id=>id!==+b.dataset.del);
+    saveSearchHistory();renderSuggestCf();
+  });
+  suggestEl.querySelectorAll("div[data-id]").forEach(d=>d.onclick=()=>{
+    const s=byId.get(+d.dataset.id);
+    addSearchHistory(s);
+    suggestEl.style.display="none";searchEl.value=s.name;updateSearchClear();
+    switchView("map");userMoved=true;stopTracking();
+    if(map)map.flyTo({center:[s.longitude,s.latitude],zoom:14});
+    showDetail(s);
+  });
+}
+searchEl.addEventListener("input",renderSuggestCf);
+searchEl.addEventListener("focus",renderSuggestCf);
+// --- 設定：ホーム画面追加の説明 ---
+const _cfRenderSettings=renderSettings;
+renderSettings=function(){
+  _cfRenderSettings();
+  const el=$("#settings");
+  const card=document.createElement("div");
+  card.className="card";
+  card.innerHTML=`<b>📱 ホーム画面からアプリとして使う</b>
+  <p class="small">ホーム画面に追加すると、アプリのようにアイコンから開けます。</p>
+  <b>iPhone（Safari）</b><br><img src="data:image/webp;base64,UklGRowiAABXRUJQVlA4IIAiAABQ3QCdASqAAeABPp1Kn0ylpCMionILKLATiWVua+Q3taD+VjAfzzQ5Jb118B47XX+89YW3a83Pm5+mj+6ekz1M3oAdLf/eckm+Wf7f0WfNuE8m2kwed7/C8IeAc9j8yZiPttlf/j+e3IB4kNAvxmdMH2F7C/Sx9EcmWFMjkBDHIAySF4esNgMt/HyBP/1hStWBD8K802nKK5o0vOck4EEYNdR9TSxC3WetdnJxkG+6nG4rNGz/ODOuUt4FDdYSQrI7x2rYdxm8Zdl+JI6/sgU9RwDqIDfyBXqibZRi1p43uQQEUVEWGY88obhZdpirxxtOvSLa+9MH2dyJBACW7DCheAR+ozAqb+p32ynDLU9lSawl3gj8n5stbj2bs9csi18BZsOfST1iZzLvlTUPOSbpdh3iCoKmTN7xpumistwqMtv3mwWpfbunsL2yZJZZHXlc09hxzU4+e4gsbVk83CayJ31QdXOyLdIInGcVhDbLE+BR0lUG8jj0CpW2kJp57v5fylXHcNTgNRUqEgJWfJxEIVZNnX6U0vPAE7NYyvnrlq7LAnHfzJ3FpZOvOKbdn3eagfNXE7wKVxtyB9IIVXKym1JYZxSWnZ3n1m6SzHy78cyd4cEqWNXs7xz66xk3qF5tk4fen/FgiRthHCYv0o0juLe/Da2cGUNREGV+anLLFxJcU1Dk16n1CkifghsovNsHLyFQAbClFxsN1BkmHPY8gJ9yZuDG5PRBbB7xi18pmozlAp+EqFGUm/S16IwOZzCNPtsCXC0PxqSu6ZX3g6HaPKtjjH7uLmsem2NDB5RABeXi4/SsK8YCdC1JfZCAntPxYi5/FemxglrUoC0EISiKzHCblowAktPRe5S6piLwIjjA5zPZ9/k50XrXcqqX/eaV3xVgWWVMybT9yny4kRvDNtzm63RKCf8cXIyAziNMjbFiwSSQHML0nlgSEiofK2gH4F7xOk3tlAx/d0xPtgANiJX4NE5m8mFeAUhB1w2If/J9+ovx8XfCAbOE68oLYPlQsXRdIThROPzzOZxECgx9Jwu8CnrMeaSmaw7pNhviqKXwLhXkQiBO8S3prFHTTarLzuo8zVPbdEd8IfUP2abEQGE9KrSqPF/MvbrI/DrGdH/UpJfFu4YDaR9qPmpFagXv+Bk2CxmxZpFCvgsqdjaTT4BTa9NjpShEy3+rmcrbyyVpwgyRhGGGiV8CRYuhoaFAWHSvrjcC4tJc7Y5a42w7NJNt5NVf3gvGqA2hokjvF5e8wdRx/0Xcuxn9mP4ayqf3eal9QACKTPFJMsjRsGaUNQp0UzDyX6G4GPKXSOjPsmDau2Q3pXVCviem1PM/s1FuP8dRfrmC1vY1BoCI8wjeyUgZ02gQWnMT+M940Jy9uFw9Resxu0oGVdalqGwgLOMVcmuLV5Qv6Df2MmzkPnnA/JypRT451FkzHpIQr3YAiPAgRr5PH9KqnW1D6CHH++pSLbr/fUBCyo69X0oKZnPr6nYrpjM7+qQFu3ZuCbVoe//zw2d9f8ZKuWU3LPmTvEGl6yAGg2APvpYr22G6eBLsX97czWe8IkJnRUMbLEe0Bhs02mV2abPnrQplacZkQndFWBvPTeMKEil9lCwPsEk0mY+Ui8TNv1OJaNbE3bQCCyH9PIRH7FZGL8OIrosQ9ns/A4KdiRMpixNbulSQscIcxX2lyyvWnx9yAEA60cGUmDVfewisOIBM2J4KOTgvz72BQlxjQcwNQBkxqkHenycqgoIMijchYokcodFc2WqZdeZ8wMG96EgGOoeFyPQYmBB3jy6OhPyZ6z757Tvc8ydCkgc5IolGcLthCiMf2eZ4bGa9OkicCow2cPaluo0zt1/xpeTNtwkm+4ocwbDRnG+EknZgrYppqTuX3oKOG1BVPmtFreJeKuuxbl0k1sM6Xap2cHpYgHCCBqZN5zrpgLOgiNLJyCj5B7ijS6aWHfgge+CqTnx0i2eEh63VWbnAK1yM0sXs0iSoaMFrhS9BcJ/JFdBZ11giTpLIxgyIQm9EuF8mW177ngQSM8FPWT/fSkIJwy1/g+Nco8Uh+npzdT6H/y0wAE/O8JwGSmzSPxG6tqKp2fuZWTf6Uev+9xwx5v8LjM3k0UAJWmhUX1DEEjBbbedYnOsVDNQbHYBc64Sljy6K9gXSmLSU7Oj2fqGETbnqEXBpswVENxQh3JayGjZEqq4Sx/4pZsE3kAtTA4hNvsaLwrOCbGHikvGNIithmtgiblcos8ICRobeCX4pPZj4bJYvsL4SNZ2nYJFU+ayx+v+pTfYzajr6OEVl/0TiXzOW5Y2LUzd8aMi5Axofc+W1CrBIXn/kf9zMDlUL+dksWzIBZqmxlfQ3IpN7eZoZgtX22gAA/vmIWRdM5KXYDDcGT/e9Lx3j2jskKEOZFMc6Qdoa552+L0XcwGCoriQejgyzM0xRvIRmolAXlbw9I1Ewhq/JMN6//cu526qRwjmNasc13WQjqrQFtLjNG/Zrt1BrNbk9vf2aMxYnQ11oOWrE6lidJuFzAgBPT3aCLM6LqYcIQr9XWg6n5io1ihS/dhp+cjwnvKMgAP08vAzOEE6hv01J5Lv3ISeN8G+SJx4eqTfAfPEaImqbXoN4GfLfxPLsjS3AitVWlA9WUgcUodSlXkalwXX0DJA0MXLE5UMbbKCKPGYfJZwRf+t45khmK0QFnOhyVdmw5VQaRPT0MC/HQAPKAhuG/SQMFoJsJVZi6nbHoEM+wLQDQOod9TSauViRnZkRJfD2DDZtOZ4/1RX+rPcw1C21gREwoO7z/bOGYAsFyinz2sb/yTpf3N/KMceZsL9fLcvPrjMmA+mljIi015jlIdaeQ3eLHiuL8l5Q5KY4ExVl7jRuqr/zOjiHA1fHG7eR4GJjtqV+8/enHZ4UwP8p0XJnuyqpnaR2+IKJsWtNeXQtNy0cJnldgu5iIdpPG7lw7CehTo9FxSgSO1g3kq2Wt4n5ir+8YxuTFaF0oMhdmIG5B5X56ey5avL+CpWImludjWOY0W9He7mKVy51zcEUvdMTj9L1ycUeRbYNzLfLNbeVzxMtzOdy9AEEV8RdHLok8vmjxUBaM+DpZ++oqFaZ75poNtvl4nSzEXiDjGxgGlq49RVzK9Fipb9NY5sOhgSPqQ9Cc4K84hVhkZsba7qDDS8pJ8jHT1MANutOWLMvetgPo0kpCGGYVA77wZoiExue+WXHyDpw8b/V937JyByWIllpUr9/UrJmx2BnreLmQwn1hKypYKHFIHu05aABQ/JOz5xk75Efayh++6txZV4LY0oMNwhfXhlJDzHY1MBRQGtLUztp3GVu0ji8se1ByJHOYFfq0xTxMtH9SmJ7Q9v0C69009OK0rgPCxlOqU1Nh3rVuzW+wlwk9abo6f/f36/KIJMOJ/LUTHy9BX17npjYY96wJZIcSO2zJIAxHVuvVEMu9L5d+s4lt7p2ZfHibMDsYrJA3B0KjXssyrC/al1pJtBin0Gh8FAUFW579TOBrIXOEw87nlf88ZoOvPW4uNs7/ItO9LUisLjkBXsGQerzGDu0v56m8M5RfTPZsGstIdRQtqBkTtETszRZ87pvWv5zkjYsxnt63zHmFb9WHnHom5oqcjXTahh+6ACmqlCFGB5EnvrvsFTILlEVUxRuTU1CNZ5NP1kw8pGNH2CsnxCxsBBGGTqLKHRZXVQ0Qvtxlcd81GxKfn9i+8GLOGMc/jY7KsYH1FKm89l+9xBGW1aaqY0k5/sZtP6JzYQP7Ekh3f4WRvaqDr8azfhRSsGNzdiNe6UKfE4Le/TW+GBrGeCeZeymlvpv+11PAUx+SFtw7/X1dTxN190X494eGTyrbyMF6DCzVjjXEIdrXPaoP1B+oPw/nZf4LA0Jdfzbeo38UfiOwdIO530DPRX3ZVP+VKVf70MbwRwl0se49e4lG7tzMI5LtWzo0V7PHDGkorece67jOzwnofsnrprbAF+iy5DP3hxZ288PU+HXAMGiQQLKPEXIgYjzh4MgE0hl1MEUIUrbtDMM32wKmQAio8CFsFEMW4s3UpgJBQKpUGjM6U8FvT4RMIHwxhCx33sbR3lNT0zrrd3gt9/hliPbNxLd6ef9jQaIUaVI5jBsP4ytu9BXANDNyDENsGMWX+hnxjnwEC7PuzjJTlen+IRmEiCtvmnu43yBRq/MBMULLpTKLFPZOu+ABejujK2imv5b8jquuLW2093Ij64IgQINJ9LLWNKXVy+g1sykcYA9oppWUoyZgOvk5gnBEgvPujKL0NzVjfrgY0qMKOfB7IVnHxrUIJz8vRBPYkSWnn1mMpcu3H+GoAzNZUZ73bFCkFnTipBMGOkzvGA3AX2hyG3c0TnUhrb+//H3ht7iuwpAEAiOi7Z6+jS6phyXNc0FlZZBt3zbM+xGhP1JcAaYuEv0ciJKzY1gdQ7oHhgRIZOAgzPx53ueCXZn5Lpd8sw/UXHX0LvIFFOmL9kPSPcFfBFkmdRUuzMTRKeRxc3HCkRJVAP527QB21HXdjnzr0jKOmrxSPCHVK1YZepTVeROL0rMjqfXDe9OVucVkbxgVN+lEsYNMKSWz5cksCVfCiJlF+jeizcJlLbjGVLmsSvEyLenZARkyb+bj1sYyrt22H4aYSjkaxNqCaqQKSvhfO3bqmJeM9XVyFZjjQKPiPO8jfWllXtkcve3Zn5vV6+E+OeED+FkJEjmbjP+MUjuyHzQoFcX8Sxhk9JHT5YQv6pqPSUfGZcmLss6eTR24T48s/o5+7mLvQJ3eiUhPVfae24AStbn/PKkzKgtRrwB2ipCBr0ZFFU7Oyk5cqg0nZvd1hDQrIUi2E4FFuRZAejqmqGYkuv3DeSGGrYq4cNFAmIEwbJQRpAgjQqozO0W+hQ0PGJwoLMegm76rheA3irQsra5VVjBMMKvt8ybgrsWrz4vwxEf0DNuGZ/vrjaJZrO0jUhRubyrXj0owqUd69u2SiFywg1MWrHESrI39phFofTHFVWBaiyakkk9CfGv+ZVipI0auwgCtMO2COdP9IsRb1flpVqmfdA88gkNx2Glf7dVKZD57R0GzRjAnXQokxJP/5Qt76urEpLxEi9SVfK5kLLk+flRsIZys4LrHfwoy6sM22Gv51qvKE4kfEqQuiNg1TL8lRRLrTl0zwI5cPl66ZVd83VK8p9AxuC3rMGIHjzjsBfJ3dwe5MkOv+2Ji2PjWS6jp1WP1dtKy6FmduOra9CTMF11kXL92ZHqksWJPfkIlZSvMyMxL576eOCFVvqzIjUl20cr6qovLLfi3ZiSqXXeN7qMh6zFFCD9nsA1yEjSyKlZa29nRTDXy4bP+i4tDqq/p8lm3J9BDJNJoYrWOH9QpLsQgHgzTmMqQPYtn8UuAtKYl17vJL41ZNvWeFz8mtGIJLmf9KE1fWK2xg+0/XiuwRtLIJmFii1NxKVELY8tFPnIfTfqX9iUjHkmVI4nyZKgRg8o209cEYQ5FQ+cXIg2XtBbjLq7MK8udAcRCtG442Efqn5DFInc9fMEilBnr/ARp9c0k5KxNA+M1kcSXEsdvmlBKIu1f2LHlsIZAZvGPWTiEfXwN7y17sy8KkgxqYihk2GYyr6qL6PUTmikKisN84rONZjeAM2G5C8usaDxPt9IklVLwFoz+bCgv9eqimOom+CtWocuinYnUf+9uySYcD/Doj3enZ1XTq3mJf0n8y9tAzQ20gDMX7l3fJ5riX9/K/Ie7FFLLFwVqmXJyzkvTdx3DyI2+J2/yGpe/dPru0SnOQEs8A0sHlKzVOhB9y8iLSK3AGWR+rFwWhKJInQUdhWKb11Z6Y48JvjcBPesSPgliiHAtbX0DgrfXb7Tt7lSJSiBQ68RZyj5x8VKOISSOw7sCzwzPvzPw1inEHfDbabHl+5hrtFqRp6k/SAjDPV6C94iCgNRHVn8Enl8MWeuWdNYnEKss/1UterJCujNCto2Tta086R+83JQalgg33A81LEqMlsVW/jkKfRZltga1qypK/l9IhL5X2CnKc2gba6L9Jgb88SE+/BvxAZdv0K01ZDQSaHpW5SxYYmkDmYDHH7spAMf6ZNtFxVJHZwYkNoz8DhXHcbKCUIDy/s8qRkN9U4hYFjn6dlVlC5s5/l/iki//Jijg7Y3nYEZhKxkvZ/vbUy3kAKXd8Z26AyQ+PcOeAa52JuuX9c4ogW0XtMpBvYW6n3Q58dhomUsS4kuVBakkCNpdhqc47unXfcKyml+9BPQiwRMfN/qLQ2RL67HfGfO3/Qlm5gnBMMUPX9NErXT0fJvlGa4B6qsdmZK90lvoUufKC8Uep/yn4l5IVryPOppX/FQCpAwxcYKKV2adwZMZAdCCQ4xIxMsZqn0b6SaDeT4z5HXxpTwkgJIaFA+O3i4PCxuCfkk+Fi1gzP4+0neuGvyz23a47EUvcFDyjUKRpnqnFqitI5xoJ9EddgOqTKMaIJcfMQIxo83yX46ypkgH9hjR5MFSqHnAeRmX2XUNCTWXublg/3VFAvNOTYXKeJcFgxz9M2bn32+O1bst3GN1gRgFen94DRhJuAXU59e17E9EH5J6H/5olO2n1L3XvlVMBULMHUAKRLAlf+EVM/YHVURdi91dLplXx4deKRuo9zIBjgz1fkU1J1WweFN44EqMHxQ7DmCOsRKLxzhuAErnh83XJ8Csem8qPvMca2wyZwlW3k8PZfMZEB4UGMUgo/yQXyoVeWKRcyCG74bTMDKiNrg3uSWc3cABBO020VI4s8OIgnAQPcLEZevoUaRJuxkXIliLk3/YSnI6nqptCx8/7ffrfKBXLm/pXt9vCn9wF7UE9TgRwLicdjjAp71oUeygwn4lkAG8hBFGgnY0tmXD/lGr7RPenIoog+66vtg8k5hN7R0942cq4ffzPM7BC7LI2/6jqtqu1uem0AfaZXdPXYzuWLffwGoRUvFcTmTZ2tmk1nd/WB9ryyfy1hQniRHu19rL3mGQygCeFA/ywTg6B7/jAlRPiMXoXdCaB3nKiUOdgV1EEU233m37uphjXJK/VUIP+OaFgvHtk1pcEMJxcMe9r/QFbmBwMdrTBy7Nt+sfHrVPGnPhylKZ5DigyC1Acir5IzuTFGFms2r3EN1BCh9tp64UoKbcZhG7+luUFDHrDCJf20xedG3KVnaqRt8Rc9rhAHITRMfq4x+CbRjWNzcDRqqdCosWqxQNjYf7ZhaCr2cwT/+OFOWq+SGkkuiXnRgIkkOmU56aDK3JBxh6iYKqw3eVlSysNHZfAGbK9kRTVoZV1v6QAkmqSXZvJZzi/0bln3/xvOlwcPDiTARJKWkBz0vmWXCalogw1oyD0A6QzDV/sHqVzivC/kXx5KsU9+zJvHU3SccYnRv9ibrgwpwp7/dvWw/e3qkJ/kpY2CBUk4CseWn1FVE6j/Q+LvEj1LLS3g5cDEJwVKpfxI5hiI6Vtvnw/tW5yePErLaSN2keBB8C0Jxs77QbwBYDqmuP3DfIGSJp8sXj2GIGjhc2LOEnW21S+9M4zEftemcZhSq+bWO1odwc3r6FkLjnhXMwzKYVuXZ34VSRe7fOnEsF4qiHCkYFJo4yu/c9xqxx6HJhjjiV3NRUPfjPz12vxn22iClVsyrpBd1x301xKXaE+aHWgYZP1UclxxdLrvWU7ewdc9KocQCpNVB93ESWDcxsOKhipvKobA4wEbI7rRORgKQTYIlj2mjDBBimmTVy8k5SDqZwT3OCQQ7I8Iy/edHT6WvLTtJQD2cNM8+Iq3/lEcvc774UQHz9z6m1aLkXXp1QupQlbm105F/usbxi6TSeMgVyjtt8+3MgxFD2Rfhytk1Ff1DDBeDipaonV/Q/cjtZGfHGJo4I/gHW4cG8d48jXi+eSC5gDKMKCSvNs4pKtq2XrfSXw51ONwmSJIh9VUWL8oQIgMRy4XaffrXbV10AJWXQflg2El1FRpeXnNmYkLi+HGZHkFLgHbh2y7y+77u6iwi8Vll79ub7HlJLXW4NR/9HPn1J9UYmyDvfz0V714BgOdUCpp0h3meoY2DCmIy/UgxsvDgYUqFSCTEiutz1KeEbx/Gd3Rb+dQ6Xh2LDxTq/BRK3WxxLGDfu4QxaNKRshosTpQm9JNQ51okzP53fxZONtdEZGvZtQrUofW9pUe4rKjWdnRjYKQvHi3wLBcr1ZL0llawIhJXefDODybNcC0a8s6cU+8FpW3RGkXMvcdB6vgAAMXlbfUnbOJNyLoefwIcFMjiWnRedtyI3DzM13fYvf83WkNPeYMsOfERrdtHuAYiWQTC6XY6iOfrGgHgIdR23QT307TWUUaaUHK47hkVxQNti020d+rZw7dhSJqBiEyRQjz4JlGJ0IAS7GsNWvxgn85yjPEE2Q9Og/5oq61y1ErxgnTmJWAvT6mRfpNLvJwtmEpoubM450uV+klGDYGTakfOeEbUQLPeh0bVzdxIW4IQLuziAlf5brLBOxJ9WpA1BpWMkhL8qbR9q4e4RZzj0CRS/hUO3abjrf0eeJ8VePSXi75Lv9NKcRV0RTgOflfXv5sCK5YrwvJw+3YJSLnE2ja5bJDL5ePf6W4U0DDFgLWT2+EqcpQyYfO651zQYpZHbB2W/c6kMZNRV61HaMaebVM55x780OxvilqHxhl6F77UvWBRBYyhKJHS3NOg0DYS4LjpzIzcVfm5X9aSmCJOvsVfPDBd93JHZ/cQ5e2BPSYgOrqu8TxfHT++gih//+pOKFyhv0iEGaaWy7Y10mq9yJ3jir+1ChKTotxU5vBbAs4bmrP3M+jgskx2/qW0DbHWpy1ypoGqoS7Yzh6V7blYkciU9LbzrkK3ff9eRkE4TtiKn543gWkSe545UzG6MwSE6Pbnw8ZaSQ6tMz5BFRA0QAAhq88qXpCEobo3REyekwtvQkOWETvsBbo1GrcdcSiRQysAA9f2mZTCEuWwNsoYlCoOd/J7xX4E76U/vz4J9UuTWA/2EN31QX+vQa2zejzzWrNd0wZARbmH75/NqxJI9Sr88eypN20hrQi0EpK0uQqnIO38HXn62xEjiWttWz87eSVX5IQ6vqy/PKXcxrn6R7wb6O3KHODqQXK7nJkGYMFZZooRPdAhHspzho7zlycAmo9YlyXvxXN8dijJppd2z5BUTSTIkXtfiXtim6dm4AUe7JIToPyoZwpUA7NtwjMBs2lxkqbC7SHeS3frZ3IemzERF21zkizZ8NWLdGBVj2Y1pyv/g0n3XyiS80OGY7f9PFmlNnewwDEJXvpyMCm7H0TD6cKCBLGq+/UGQ/Ot9ztmPFOC4osfwHhzQg/bO3hzPHP2ATvXmstZOgr7uLQeBBX+NIk0vScdub819jURdefC2gwIoFkp4DPY/ym+68fu2/5ijrO+WhAWx+9zTaaKG2IimkuSuM15gxRzaWVJu9wC/XnZSdenWX7Nhp+nTDwmDFp8uKJs6pCzcpYG92hQ77imXTFtf3LCA3uZqHB6YG7xE560Y3AGeEx7UFl6N6JgULVoY6BktStxmbGCX4g3tSE6Lq94WnJtJNltcMgZc7zcCevMx9AcFc2X2XM5kIWy8HngX5EZYQ3V5R5ywsV4YSdvv3n8I+Yrq2B4/y1AkHJDxFzwGzMZX3Vtz96atqkGDjY3DFmec1MnCqpdbn2bQqVH7mRxJVfCFMmOdjDhrk1WVh9sPlEfskjUnVA4ueqxn7SI4qvECagZk216mZS9qaC/jWF23j+c2JOYhQZ5tTC5Yf2+lCYCwcC7MthnEudH/mZ9mnNgJs3bH1AifvpEcSJTmN726Ru2coCjZFClZOjnsn+gKpAyjF8901lkHpuPRHKl9i4L0ERaWBUauycjMfj+WEOB1mnZwt101T0GzmUePNB6TlwvrztYgyE/Hw/bZF5o52B8KDSlbZKg8EWzj3YLLW0B1MHUdKr1b8yu7EkfQ5qYUZyyqbjaDGCFK3/dxAMRDBugcbK8NwPz52/0kGclI0UQsamH+z3p950q4o3JLnyK1jRES8pyAT/MQymjs44ilOT8CERcVWqeuDnpYy3pzcqIglpanJWbbBLJA1DrZf2EstSvoFDd6lHSIXaAupz+g1bCygRGxVi8Qj219ybiN4JDR1N4UFmCz09YZtpdrH3lXqzimXy/vxrhnLcm5B97hox/iTXcwUXzH6U0AH29bnk6RMAg24GdRboURN9MGTJRvwAzWo9OR9XDlz1muycXXPsqNGuOLlDcmM0I9/iUWzt9ZY6RNtUdpUfBV7cE3T+QDQVp2TuNN9pWttDi7LbC/G1YceFbPd4v3AQ+PHY9Wyoresr+YibXd4vrkfc7mqdiYNuKv0oDxvGGsZq/PgqvaPL59yFAbB6vBacmZhjcjVjTO+IqaZWfB7N12UALxjOPt6Ia0XujIdi9ZVPNP4TLBC1rQfVnmq1dGJlFlvTIC3eLxzEzU9ubGHznOQePMFofyvlSacpLZELo4XZTKZ/nQ/9uMlRMzcTMUrTkx/8KsB3BJkAB2VxQsqF91aXUuqsSstwkUg9d89cFAZ8p3RTgX3IW9Ylk2uYR+jQVYdIovMoeZ1OXYkOt4zO4JOVx4nTvn07w4VB1SWuF+JS6LpIETScIZ6EyeR4Wefv1yX7W0VrsmN2K3bq4DIL6vKKClTJCxImeffhCRGh1nHrcPkM79wqXcEfFfehhQiSqicVcEC1bQOTIAkLts11bGj5dFYrufXvtdeOero2x4gNddc8kvL3Fs2bOtGq6LeeM2V95LiMFJmS9ZuuVhV+hlxJAJTOS1tL7BIMi30HYXXzC6KnlyhfswzSS3CbcV61thYb8C9vint9R7Cn7Uei3BJqhEvROY2KGqLrhhSOfZm/KSt7igp2QcumlO6ExsGW0TMdq+cdcPq5z1x4DzGP5yZN0zeKtZdjzoZF//dwc2Op9JWZKE5DghaRwF0LcXE1tQb6YdV6avpkWeIXTsKEPeQPv+u1HErk6YHjOZzEz535BzSzWNRiEHZ7EA2LXjLbcT5P7Lmceh1HO06ZsErQLiYIz7in0oANFhQ+ZC7MSzAGBkd7C1tldNBzLLsez6gKOoGd7xAxsycCOkZydHk1hvnoLcvglE5Ye0zWjMARY/PhW5qM8fhz2CRy+V+GaTUbd79xyV9dX2ujxaKeDPDpjv6nyfkJDovvuvHGooZgmjiwGGKkKATrbRUDepF4QCI8yPZN4ZME4YFk4rAGZC2yE/Fbo4ARMuL6K7Wrucdk55sK16iKCAmN6Lay+jwUxDtVjL2a33BVmCj4DKvzZJxlqt6vNNXrTNemqTZP+/H9UCBwIq1dM2QLUlEiNw+EhdnArlq4byZ12r/ID0/F3oQdkz4Nlxs9+5H/TcLizEUYmPOE+5upqeXvBciicXzkoFd5WCHWpY2TVqYrSR2od90/jk4uzKwSjwO7y3OtWJAQ4MlTmYvniufyuFXFCm4fRr1BImUm57MDxZn5Xvu2moq1g1SssnH6dE2Ru1+bf3tvJtIUbCJ49h2cJa5o45/qUuu3HuZwfDcJt54F0nrGQi9utigvH8WKuj4lm0qdB+4STMG9h0O16+q/NkNmvJlBjc/j97O7vyVnC5upDXim3hGy6x9miSFKDuPQmsXF6FRBeyXfejL5V9tTjRt9ItB8awXVts2n9np3B5oBKJ0N7rNFKy44YntQ9yr6boRfMGwaC/HDQMFsdgiwC4vGIodRlEY8YzFaretzIYeXaWuRCVnxy5wFObnjD7ptufZcm5e2UcmI0twGp0lOnTcF8JgQNf5mvwp3D1VpjsXssa5NqeSRHmVjmWCSfh3aRv5uYAAA=" style="max-width:100%;border-radius:10px">
+  <ol class="small"><li>Safariで${CF.app}を開く</li><li>画面下の共有ボタン（□に↑）を押す</li><li>「ホーム画面に追加」を押す</li><li>右上の「追加」を押す</li></ol>
+  <b>Android（Chrome）</b><br><img src="data:image/webp;base64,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" style="max-width:100%;border-radius:10px">
+  <ol class="small"><li>Chromeで${CF.app}を開く</li><li>右上の「︙」メニューを押す</li><li>「アプリをインストール」または「ホーム画面に追加」を押す</li><li>「インストール／追加」を押す</li></ol>
+  <p class="small">※ 記録は開き方ごとに分かれる場合があります。いつも同じアイコンから開いてください。</p>`;
+  el.insertBefore(card,el.firstChild);
+};
+// ===== 共通機能ここまで =====
+
 boot();
 if("serviceWorker" in navigator){
   const hadController=!!navigator.serviceWorker.controller;
