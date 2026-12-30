@@ -480,6 +480,14 @@ function initMap(){
     updatePosGraphics();
   });
 }
+function visitedStampHTML(v){
+  const svg=(v?STAMP_LOGO_SVG:STAMP_LOGO_SVG.split("#d32f2f").join("#9aa0a6"))
+    .replace('width="400" height="400"','width="92" height="92"');
+  const date=v?new Date(v.date).toLocaleDateString("ja-JP"):"";
+  return `<div style="display:flex;align-items:center;gap:12px;margin:8px 0 4px">
+    <span style="display:inline-block;transform:rotate(-8deg);${v?"":"opacity:.6"}">${svg}</span>
+    <span style="font-weight:700;font-size:16px;color:${v?"#c62828":"#80868b"}">${v?`訪問済み<br><span style="font-size:13px">${date}</span>`:"未訪問"}</span></div>`;
+}
 function showDetail(s){
   const v=visits[s.id];
   const dist=pos?fmtDist(haversine(pos.lat,pos.lng,s.latitude,s.longitude)):"—";
@@ -488,6 +496,7 @@ function showDetail(s){
   sheet.innerHTML=`
     <button class="close" onclick="document.querySelector('#sheet').style.display='none'">×</button>
     <h2>${v?"🟠":"⚪"} 道の駅 ${s.name}</h2>
+    ${visitedStampHTML(v)}
     <div class="small">${s.prefecture} ／ 緯度 ${s.latitude.toFixed(5)} 経度 ${s.longitude.toFixed(5)}<br>
     現在地から ${dist} ／ ${v?`訪問済み（${new Date(v.date).toLocaleDateString("ja-JP")}・${v.method==="gps"?"GPS":"手動"}登録）`:"未訪問"}</div>
     <div>
